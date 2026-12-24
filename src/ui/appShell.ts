@@ -52,6 +52,7 @@ export interface AppShellCallbacks {
   onCameraPreset: (preset: CameraPreset) => void;
   onHaltingThresholdChange: (mps: number) => void;
   onLoadDemo: (demoId: 'nyc-corridor' | 'blueprint-grid') => void;
+  onLoadRealSample: () => void;
   onFilesSelected: (files: File[]) => void;
   onCancelLoad: () => void;
   onSaveBasemapConfig: (cfg: BasemapConfig) => void;
@@ -625,6 +626,18 @@ export class AppShell {
         'Zero-egress local XY academic benchmark · Offline drafting floor'
       )
     );
+    const realSumoCard = el('button', 'demo-card');
+    realSumoCard.id = 'btn-load-real-sumo';
+    realSumoCard.type = 'button';
+    realSumoCard.style.gridColumn = '1 / -1';
+    realSumoCard.append(
+      el('span', 'demo-card-title', 'Real Eclipse SUMO 1.18 — 3×3 Actuated Grid (84 KB .sumoviz)'),
+      el('span', 'demo-card-sub', 'Generated with netgenerate + randomTrips.py + sumo · 360 frames · 120 vehicles · 48 lanes · zero collisions')
+    );
+    realSumoCard.addEventListener('click', () => {
+      this.cb.onLoadRealSample();
+    });
+    demoGrid.appendChild(realSumoCard);
 
     tabFiles.append(dropzone, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
     this.loadTabPanels.set('files', tabFiles);

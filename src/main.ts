@@ -98,6 +98,7 @@ class SumoLensApp {
         onCameraPreset: (preset) => this.setCameraPreset(preset),
         onHaltingThresholdChange: (mps) => this.setHaltingThreshold(mps),
         onLoadDemo: (id) => this.loadDemo(id),
+        onLoadRealSample: () => void this.loadRealSample(),
         onFilesSelected: (files) => this.handleFiles(files),
         onCancelLoad: () => this.cancelActiveWorker(),
         onSaveBasemapConfig: (cfg) => this.applyBasemapConfig(cfg),
@@ -319,6 +320,23 @@ class SumoLensApp {
     const pair = getDemoPair(id);
     this.applyScenarioPair(pair, true);
     this.shell.showNotice(`Loaded demo: ${pair.label}`);
+  }
+
+  private async loadRealSample(): Promise<void> {
+    try {
+      this.shell.setLoadError(null, false);
+      this.shell.setLoadProgress(true, 15, 'Fetching verified SUMO 1.18 sample (84 KB)…');
+      const res = await fetch('./samples/real-sumo-grid.sumoviz');
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading real-sumo-grid.sumoviz`);
+      const blob = await res.blob();
+      const file = new File([blob], 'real-sumo-grid.sumoviz', { type: 'application/octet-stream' });
+      this.handleFiles([file]);
+    } catch (err) {
+      this.shell.setLoadProgress(false);
+      this.shell.setLoadError(
+        sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to load real SUMO sample.')
+      );
+    }
   }
 
   private setTheme(theme: ThemeId): void {
