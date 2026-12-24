@@ -170,6 +170,9 @@ class SumoLensApp {
 
     this.bindGlobalEvents();
     this.applyScenarioPair(this.pair, true);
+    if (initialBasemap.provider === 'google-byo') {
+      this.connectGoogleBasemap(initialBasemap, false);
+    }
     if (demoId === 'nyc-corridor') {
       void this.loadRealNycSample(false);
     } else if (demoId === 'blueprint-grid') {
@@ -631,26 +634,41 @@ class SumoLensApp {
     this.pushInspectorUpdate();
   }
 
-  private applyBasemapConfig(cfg: BasemapConfig): void {
-    saveBasemapConfig(cfg);
-    if (cfg.provider === 'google-byo') {
-      const key = cfg.apiKey?.trim() || getEmbeddedGoogleDemoKey();
-      if (!key) {
+  private connectGoogleBasemap(cfg: BasemapConfig, notify: boolean): void {
+    const key = cfg.apiKey?.trim() || getEmbeddedGoogleDemoKey();
+    if (!key) {
+      if (notify) {
         this.shell.showNotice('Enter a Google Maps key (or set VITE_GOOGLE_MAPS_DEMO_KEY in GitHub Secrets).');
-        return;
       }
-      const mapType = this.theme === 'slate' ? 'satellite' : 'roadmap';
-      void createGoogleTileSession(key, mapType)
-        .then((session) => {
-          this.scene.setBasemapConfig({ ...cfg, apiKey: key, googleSessionToken: session });
+      return;
+    }
+    const mapType = this.theme === 'slate' ? 'satellite' : 'roadmap';
+    void createGoogleTileSession(key, mapType)
+      .then((session) => {
+        this.scene.setBasemapConfig({ ...cfg, apiKey: key, googleSessionToken: session });
+        if (notify) {
           this.shell.showNotice(`Connected Google Maps (${mapType}).`);
-        })
-        .catch((err) => {
-          this.scene.setBasemapConfig({ provider: 'osm-free' });
+        }
+      })
+      .catch((err) => {
+        this.scene.setBasemapConfig({ provider: 'osm-free' });
+        if (notify) {
           this.shell.showNotice(
             sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Map Tiles failed — using OpenFreeMap 3D.')
           );
-        });
+        } else {
+          console.warn(
+            '[sumo-lens] Google Map Tiles default fallback to OpenFreeMap 3D:',
+            sanitizeErrorMessage(err instanceof Error ? err.message : String(err))
+          );
+        }
+      });
+  }
+
+  private applyBasemapConfig(cfg: BasemapConfig): void {
+    saveBasemapConfig(cfg);
+    if (cfg.provider === 'google-byo') {
+      this.connectGoogleBasemap(cfg, true);
       return;
     }
     this.scene.setBasemapConfig(cfg);
