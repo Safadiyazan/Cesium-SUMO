@@ -1,0 +1,833 @@
+#!/usr/bin/env python3
+"""Zero-dependency streaming converter: SUMO .fcd.xml(.gz) + optional .net.xml(.gz) -> .sumoviz v1.
+
+Produces a byte-exact Little-Endian Structure-of-Arrays (SoA) binary bundle matching
+`src/core/sumoviz.ts` in SUMO Lens:
+  - 16-byte header: <4sHHII (magic=b"SVIZ", schemaVersion=1, flags, manifestByteLen, frameCount)
+  - UTF-8 JSON manifest + zero-pad to 4-byte boundary
+  - frameTimes: float32[frameCount] (4B aligned)
+  - frameOffsets: uint32[frameCount + 1] (4B aligned; [0]=0, monotonic, [frameCount]=totalRecords)
+  - vehId: uint32[totalRecords] (4B aligned)
+  - dxMeters: float32[totalRecords] (4B aligned; East meters from originLon, R_EARTH=6378137)
+  - dyMeters: float32[totalRecords] (4B aligned; North meters from originLat, R_EARTH=6378137)
+  - headingU16: uint16[totalRecords] (2B aligned; round(normDeg / 360 * 65535))
+  - speedU16: uint16[totalRecords] (2B aligned; round(clamp(mps, 0, 655.35) * 100))
+  - vType: uint8[totalRecords] (0: car, 1: bus, 2: truck, 3: bike) + zero-pad to 4B boundary
+"""
+
+from __future__ import annotations
+
+import argparse
+from array import array
+from dataclasses import dataclass
+import gzip
+import io
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import sys
+from typing import Callable, Optional
+import xml.etree.ElementTree as ET
+
+SUMOVIZ_MAGIC = b"SVIZ"
+SUMOVIZ_SCHEMA_VERSION = 1
+HEADER_BYTES = 16
+R_EARTH = 6378137.0
+DEG_TO_RAD = math.pi / 180.0
+DEFAULT_MAX_RECORDS = 8_000_000
+MAX_LANES = 25_000
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+VTYPE_NAMES = ["car", "bus", "truck", "bike"]
+
+_FORBIDDEN_XML_RE = re.compile(rb"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
+_BUS_RE = re.compile(r"(?:^|[^a-z])(?:bus|coach|tram|transit|shuttle)")
+_TRUCK_RE = re.compile(r"(?:^|[^a-z])(?:truck|trailer|hgv|delivery|lorry|freight|cargo|semi)")
+_BIKE_RE = re.compile(r"(?:^|[^a-z])(?:bike|bicycle|cycle|moped|motor|scooter|ebike)")
+_BUS_PREFIXES = ("bus", "coach")
+_TRUCK_PREFIXES = ("truck", "trailer", "delivery")
+_BIKE_PREFIXES = ("bike", "bicycle", "moped", "motor")
+
+
+class _SafeXmlStream(io.RawIOBase):
+    """Streaming wrapper that rejects <!DOCTYPE and <!ENTITY declarations (XXE/Billion-Laughs guard)."""
+
+    def __init__(self, inner: io.BufferedIOBase) -> None:
+        super().__init__()
+        self._inner = inner
+        self._tail = b""
+        self._checked_bom = False
+        self._max_bytes: Optional[int] = None
+        self._bytes_read = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._inner.read(size if size is not None and size > 0 else 65536)
+        if not chunk:
+            return b""
+        if not self._checked_bom:
+            self._checked_bom = True
+            # Detect UTF-16/UTF-32 encoded DOCTYPE/ENTITY declarations as well.
+            if chunk.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in chunk[:64]:
+                collapsed = chunk.replace(b"\x00", b"")
+                if _FORBIDDEN_XML_RE.search(collapsed):
+                    raise ValueError("Rejected XML containing <!DOCTYPE> or <!ENTITY> declaration.")
+        window = self._tail + chunk
+        if _FORBIDDEN_XML_RE.search(window):
+            raise ValueError("Rejected XML containing <!DOCTYPE> or <!ENTITY> declaration.")
+        # Keep 32-byte overlap so tokens split across read boundaries cannot slip through.
+        self._tail = window[-32:]
+        if self._max_bytes is not None:
+            self._bytes_read += len(chunk)
+            if self._bytes_read > self._max_bytes:
+                raise ValueError(
+                    f"Decompressed XML exceeded safe limit ({self._max_bytes // (1024 * 1024)} MB / 20x ratio)."
+                )
+        return chunk
+
+
+def _is_gzip_file(path: Path) -> bool:
+    if path.suffix.lower() == ".gz":
+        return True
+    with path.open("rb") as fh:
+        return fh.read(2) == b"\x1f\x8b"
+
+
+MAX_GZIP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+MAX_GZIP_RATIO = 20
+MAX_FRAMES = 500_000
+
+
+def _open_xml_safe(path: Path) -> tuple[io.BufferedIOBase, _SafeXmlStream]:
+    is_gz = _is_gzip_file(path)
+    raw_fh: io.BufferedIOBase = gzip.open(path, "rb") if is_gz else path.open("rb")
+    max_bytes: Optional[int] = None
+    if is_gz:
+        compressed_size = path.stat().st_size
+        max_bytes = min(MAX_GZIP_UNCOMPRESSED_BYTES, max(compressed_size * MAX_GZIP_RATIO, 64 * 1024))
+    # Inspect header eagerly so malformed XXE files fail before iterparse spins up.
+    peek = raw_fh.peek(65536) if hasattr(raw_fh, "peek") else b""
+    if peek:
+        sample = peek.replace(b"\x00", b"") if b"\x00" in peek[:64] else peek
+        if _FORBIDDEN_XML_RE.search(sample):
+            raw_fh.close()
+            raise ValueError(f"Rejected XML containing <!DOCTYPE> or <!ENTITY> declaration: {path}")
+    stream = _SafeXmlStream(raw_fh)
+    stream._max_bytes = max_bytes
+    stream._bytes_read = 0
+    return raw_fh, stream
+
+
+def _pad4_len(n: int) -> int:
+    return (4 - (n % 4)) % 4
+
+
+def _js_round(value: float) -> int:
+    """Match JavaScript Math.round() half-toward-+Infinity for non-negative values."""
+    return math.floor(value + 0.5)
+
+
+def encode_heading_u16(deg: float) -> int:
+    if not math.isfinite(deg):
+        deg = 0.0
+    norm = ((deg % 360.0) + 360.0) % 360.0
+    return _js_round((norm / 360.0) * 65535.0) & 0xFFFF
+
+
+def encode_speed_u16(mps: float) -> int:
+    clamped = max(0.0, min(655.35, mps if math.isfinite(mps) else 0.0))
+    return _js_round(clamped * 100.0) & 0xFFFF
+
+
+def lonlat_to_meters(lon: float, lat: float, origin_lon: float, origin_lat: float) -> tuple[float, float]:
+    cos_lat = max(1e-6, math.cos(origin_lat * DEG_TO_RAD))
+    dx = (lon - origin_lon) * DEG_TO_RAD * R_EARTH * cos_lat
+    dy = (lat - origin_lat) * DEG_TO_RAD * R_EARTH
+    return dx, dy
+
+
+def classify_vtype(type_attr: Optional[str], veh_id_str: str) -> int:
+    """Classify SUMO vehicle type: 0=car, 1=bus, 2=truck, 3=bike.
+
+    Uses the SUMO `type` attribute first; falls back to vehicle ID prefix only if `type` is missing.
+    """
+    if type_attr is not None and type_attr.strip():
+        s = type_attr.strip().lower()
+        if _BUS_RE.search(s):
+            return 1
+        if _TRUCK_RE.search(s):
+            return 2
+        if _BIKE_RE.search(s):
+            return 3
+        return 0
+
+    low_id = veh_id_str.strip().lower()
+    if low_id.startswith(_BUS_PREFIXES):
+        return 1
+    if low_id.startswith(_TRUCK_PREFIXES):
+        return 2
+    if low_id.startswith(_BIKE_PREFIXES):
+        return 3
+    return 0
+
+
+def _make_array(typecode: str, expected_itemsize: int) -> array:
+    arr = array(typecode)
+    if arr.itemsize != expected_itemsize:
+        raise RuntimeError(
+            f"Platform array({typecode!r}) itemsize is {arr.itemsize}, expected {expected_itemsize}."
+        )
+    return arr
+
+
+def _array_to_le_bytes(arr: array) -> bytes:
+    if sys.byteorder != "little" and arr.itemsize > 1:
+        swapped = array(arr.typecode, arr)
+        swapped.byteswap()
+        return swapped.tobytes()
+    return arr.tobytes()
+
+
+def _parse_float_pair(text: str) -> Optional[tuple[float, float]]:
+    parts = text.split(",")
+    if len(parts) < 2:
+        return None
+    try:
+        x = float(parts[0])
+        y = float(parts[1])
+    except ValueError:
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return x, y
+
+
+@dataclass
+class NetData:
+    coord_mode: str  # "wgs84" or "local_xy"
+    origin_lon: float
+    origin_lat: float
+    center_x: float
+    center_y: float
+    net_offset_x: float
+    net_offset_y: float
+    proj_parameter: str
+    xy_to_lonlat: Optional[Callable[[float, float], Optional[tuple[float, float]]]]
+    lanes: list[dict[str, object]]
+
+
+def _build_xy_to_lonlat(
+    net_path: Path,
+    proj_parameter: str,
+    net_offset_x: float,
+    net_offset_y: float,
+) -> Optional[Callable[[float, float], Optional[tuple[float, float]]]]:
+    if not proj_parameter or proj_parameter == "!":
+        return None
+
+    if proj_parameter.upper() == "WGS84":
+        return lambda x, y: (x - net_offset_x, y - net_offset_y)
+
+    # Prefer pyproj to avoid double-parsing large .net.xml files; fall back to sumolib if installed.
+    try:
+        from pyproj import Transformer  # type: ignore[import-not-found]
+
+        transformer = Transformer.from_crs(proj_parameter, "EPSG:4326", always_xy=True)
+
+        def _proj_pyproj(x: float, y: float) -> Optional[tuple[float, float]]:
+            lon, lat = transformer.transform(x - net_offset_x, y - net_offset_y)
+            if math.isfinite(lon) and math.isfinite(lat) and abs(lon) <= 180.0 and abs(lat) <= 90.0:
+                return float(lon), float(lat)
+            return None
+
+        return _proj_pyproj
+    except ImportError:
+        pass
+    except (ValueError, RuntimeError) as exc:
+        print(f"[warn] pyproj CRS init failed ({exc}); falling back to sumolib/local_xy.", file=sys.stderr)
+
+    try:
+        import sumolib  # type: ignore[import-not-found]
+
+        net_obj = sumolib.net.readNet(str(net_path))
+
+        def _proj_sumolib(x: float, y: float) -> Optional[tuple[float, float]]:
+            lon, lat = net_obj.convertXY2LonLat(x, y)
+            if math.isfinite(lon) and math.isfinite(lat) and abs(lon) <= 180.0 and abs(lat) <= 90.0:
+                return float(lon), float(lat)
+            return None
+
+        return _proj_sumolib
+    except ImportError:
+        print(
+            "[warn] Neither pyproj nor sumolib is installed; falling back to local_xy mode for projected network.",
+            file=sys.stderr,
+        )
+        return None
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"[warn] sumolib CRS init failed ({exc}); falling back to local_xy mode.", file=sys.stderr)
+        return None
+
+
+def parse_net_xml(net_path: Path) -> NetData:
+    net_offset_x = 0.0
+    net_offset_y = 0.0
+    conv_bounds: Optional[tuple[float, float, float, float]] = None
+    proj_parameter = "!"
+    raw_lanes: list[tuple[str, list[tuple[float, float]], Optional[float], Optional[float]]] = []
+
+    raw_fh, safe_stream = _open_xml_safe(net_path)
+    try:
+        in_internal_edge = False
+        root: Optional[ET.Element] = None
+        for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
+            if root is None and event == "start":
+                root = elem
+
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                if tag == "location":
+                    offset_pair = _parse_float_pair(elem.attrib.get("netOffset", ""))
+                    if offset_pair is not None:
+                        net_offset_x, net_offset_y = offset_pair
+                    conv_str = elem.attrib.get("convBoundary", "")
+                    if conv_str:
+                        parts = conv_str.split(",")
+                        if len(parts) >= 4:
+                            try:
+                                vals = tuple(float(p) for p in parts[:4])
+                                if all(math.isfinite(v) for v in vals):
+                                    conv_bounds = vals  # type: ignore[assignment]
+                            except ValueError:
+                                pass
+                    proj_attr = elem.attrib.get("projParameter")
+                    if proj_attr is not None:
+                        proj_parameter = proj_attr.strip()
+                elif tag == "edge":
+                    in_internal_edge = elem.attrib.get("function") == "internal"
+            else:
+                if tag == "lane" and not in_internal_edge and len(raw_lanes) < MAX_LANES:
+                    lane_id = elem.attrib.get("id", "")
+                    shape_str = elem.attrib.get("shape", "")
+                    if lane_id and not lane_id.startswith(":") and shape_str:
+                        coords: list[tuple[float, float]] = []
+                        for tok in shape_str.strip().split():
+                            pt = _parse_float_pair(tok)
+                            if pt is not None:
+                                coords.append(pt)
+                        if len(coords) >= 2:
+                            width: Optional[float] = None
+                            speed_limit: Optional[float] = None
+                            w_str = elem.attrib.get("width")
+                            s_str = elem.attrib.get("speed")
+                            if w_str is not None:
+                                try:
+                                    w_val = float(w_str)
+                                    if math.isfinite(w_val) and w_val > 0:
+                                        width = round(w_val, 3)
+                                except ValueError:
+                                    pass
+                            if s_str is not None:
+                                try:
+                                    s_val = float(s_str)
+                                    if math.isfinite(s_val) and s_val > 0:
+                                        speed_limit = round(s_val, 3)
+                                except ValueError:
+                                    pass
+                            raw_lanes.append((lane_id, coords, width, speed_limit))
+                    elem.clear()
+                elif tag == "edge":
+                    in_internal_edge = False
+                    elem.clear()
+                    if root is not None:
+                        root.clear()
+    finally:
+        raw_fh.close()
+
+    if conv_bounds is not None:
+        center_x = (conv_bounds[0] + conv_bounds[2]) * 0.5
+        center_y = (conv_bounds[1] + conv_bounds[3]) * 0.5
+    elif raw_lanes:
+        xs = [pt[0] for _, pts, _, _ in raw_lanes for pt in pts]
+        ys = [pt[1] for _, pts, _, _ in raw_lanes for pt in pts]
+        center_x = (min(xs) + max(xs)) * 0.5
+        center_y = (min(ys) + max(ys)) * 0.5
+    else:
+        center_x = 0.0
+        center_y = 0.0
+
+    xy_to_lonlat = _build_xy_to_lonlat(net_path, proj_parameter, net_offset_x, net_offset_y)
+    coord_mode = "local_xy"
+    origin_lon = 0.0
+    origin_lat = 0.0
+
+    if xy_to_lonlat is not None:
+        try:
+            origin_ll = xy_to_lonlat(center_x, center_y)
+        except Exception as exc:
+            print(f"[warn] Projection failed ({exc}); falling back to local_xy.", file=sys.stderr)
+            origin_ll = None
+            xy_to_lonlat = None
+        if origin_ll is not None:
+            coord_mode = "wgs84"
+            origin_lon, origin_lat = origin_ll
+        else:
+            xy_to_lonlat = None
+
+    lanes_out: list[dict[str, object]] = []
+    for lane_id, coords, width, speed_limit in raw_lanes:
+        pts_flat: list[float] = []
+        for x, y in coords:
+            if coord_mode == "wgs84" and xy_to_lonlat is not None:
+                ll = xy_to_lonlat(x, y)
+                if ll is None:
+                    continue
+                dx, dy = lonlat_to_meters(ll[0], ll[1], origin_lon, origin_lat)
+            else:
+                dx = x - center_x
+                dy = y - center_y
+            if math.isfinite(dx) and math.isfinite(dy):
+                pts_flat.append(round(dx, 3))
+                pts_flat.append(round(dy, 3))
+        if len(pts_flat) < 4:
+            continue
+        lane_obj: dict[str, object] = {"id": lane_id, "pts": pts_flat}
+        if width is not None:
+            lane_obj["width"] = width
+        if speed_limit is not None:
+            lane_obj["speedLimit"] = speed_limit
+        lanes_out.append(lane_obj)
+
+    return NetData(
+        coord_mode=coord_mode,
+        origin_lon=origin_lon,
+        origin_lat=origin_lat,
+        center_x=center_x,
+        center_y=center_y,
+        net_offset_x=net_offset_x,
+        net_offset_y=net_offset_y,
+        proj_parameter=proj_parameter,
+        xy_to_lonlat=xy_to_lonlat,
+        lanes=lanes_out,
+    )
+
+
+def _compute_median_dt(frame_times: array) -> float:
+    if len(frame_times) < 2:
+        return 1.0
+    deltas: list[float] = []
+    for i in range(len(frame_times) - 1):
+        d = float(frame_times[i + 1] - frame_times[i])
+        if math.isfinite(d) and d > 1e-6:
+            deltas.append(d)
+    if not deltas:
+        return 1.0
+    deltas.sort()
+    mid = len(deltas) // 2
+    if len(deltas) % 2 == 1:
+        return deltas[mid]
+    return (deltas[mid - 1] + deltas[mid]) * 0.5
+
+
+def convert_fcd_to_sumoviz(
+    fcd_path: Path,
+    net_data: Optional[NetData],
+    *,
+    name: str,
+    description: str,
+    scenario_tag: str,
+    warmup_sec: float,
+    seed_count: int,
+    free_flow_speed: float,
+    halting_threshold: float,
+    max_records: int,
+) -> tuple[bytes, dict[str, object]]:
+    frame_times = _make_array("f", 4)
+    frame_offsets = _make_array("I", 4)
+    frame_offsets.append(0)
+
+    veh_ids = _make_array("I", 4)
+    dx_arr = _make_array("f", 4)
+    dy_arr = _make_array("f", 4)
+    heading_arr = _make_array("H", 2)
+    speed_arr = _make_array("H", 2)
+    vtype_arr = _make_array("B", 1)
+
+    veh_id_map: dict[str, int] = {}
+    next_veh_id = 1
+    total_records = 0
+    truncated = False
+    skipped_rows = 0
+    max_speed_seen = 0.0
+
+    # Coordinate mode & centering state
+    fcd_has_direct_lonlat: Optional[bool] = None
+    coord_mode = net_data.coord_mode if net_data is not None else "local_xy"
+    origin_lon = net_data.origin_lon if net_data is not None else 0.0
+    origin_lat = net_data.origin_lat if net_data is not None else 0.0
+    anchor_x = net_data.center_x if net_data is not None else 0.0
+    anchor_y = net_data.center_y if net_data is not None else 0.0
+    anchor_initialized = net_data is not None
+    sum_dx = 0.0
+    sum_dy = 0.0
+    count_for_mean = 0
+    lanes_out: list[dict[str, object]] = list(net_data.lanes) if net_data is not None else []
+    warned_unaligned_lanes = False
+
+    def _project_point(
+        has_lonlat: bool, raw_a: float, raw_b: float
+    ) -> Optional[tuple[float, float]]:
+        nonlocal fcd_has_direct_lonlat, coord_mode, origin_lon, origin_lat
+        nonlocal anchor_x, anchor_y, anchor_initialized, lanes_out, warned_unaligned_lanes
+
+        if has_lonlat:
+            if fcd_has_direct_lonlat is None:
+                fcd_has_direct_lonlat = True
+                if net_data is None or net_data.coord_mode != "wgs84":
+                    coord_mode = "wgs84"
+                    origin_lon = raw_a
+                    origin_lat = raw_b
+                    if lanes_out and not warned_unaligned_lanes:
+                        warned_unaligned_lanes = True
+                        print(
+                            "[warn] FCD has direct lon/lat while .net.xml lacks valid projection; "
+                            "omitting unaligned lanes.",
+                            file=sys.stderr,
+                        )
+                        lanes_out = []
+            return lonlat_to_meters(raw_a, raw_b, origin_lon, origin_lat)
+
+        if fcd_has_direct_lonlat is None:
+            fcd_has_direct_lonlat = False
+
+        if net_data is not None and net_data.coord_mode == "wgs84" and net_data.xy_to_lonlat is not None:
+            ll = net_data.xy_to_lonlat(raw_a, raw_b)
+            if ll is None:
+                return None
+            return lonlat_to_meters(ll[0], ll[1], origin_lon, origin_lat)
+
+        if not anchor_initialized:
+            anchor_x = raw_a
+            anchor_y = raw_b
+            anchor_initialized = True
+        return raw_a - anchor_x, raw_b - anchor_y
+
+    raw_fh, safe_stream = _open_xml_safe(fcd_path)
+    try:
+        root: Optional[ET.Element] = None
+        frame_rows: list[tuple[str, float, float, bool, float, float, Optional[str]]] = []
+        current_time: Optional[float] = None
+
+        for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
+            if root is None and event == "start":
+                root = elem
+
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                if tag == "timestep":
+                    frame_rows.clear()
+                    t_str = elem.attrib.get("time")
+                    if t_str is not None:
+                        try:
+                            t_val = float(t_str)
+                            current_time = t_val if math.isfinite(t_val) else None
+                        except ValueError:
+                            current_time = None
+                    else:
+                        current_time = None
+            else:
+                if tag == "vehicle":
+                    veh_id_str = elem.attrib.get("id", "")
+                    if not veh_id_str:
+                        skipped_rows += 1
+                        elem.clear()
+                        continue
+
+                    lon_s = elem.attrib.get("lon")
+                    lat_s = elem.attrib.get("lat")
+                    if lon_s is not None and lat_s is not None:
+                        try:
+                            raw_a = float(lon_s)
+                            raw_b = float(lat_s)
+                            has_ll = True
+                        except ValueError:
+                            skipped_rows += 1
+                            elem.clear()
+                            continue
+                    else:
+                        x_s = elem.attrib.get("x")
+                        y_s = elem.attrib.get("y")
+                        if x_s is None or y_s is None:
+                            skipped_rows += 1
+                            elem.clear()
+                            continue
+                        try:
+                            raw_a = float(x_s)
+                            raw_b = float(y_s)
+                            has_ll = False
+                        except ValueError:
+                            skipped_rows += 1
+                            elem.clear()
+                            continue
+
+                    if not (math.isfinite(raw_a) and math.isfinite(raw_b)):
+                        skipped_rows += 1
+                        elem.clear()
+                        continue
+
+                    try:
+                        angle = float(elem.attrib.get("angle", "0"))
+                    except ValueError:
+                        angle = 0.0
+                    try:
+                        speed = float(elem.attrib.get("speed", "0"))
+                    except ValueError:
+                        speed = 0.0
+                    if not math.isfinite(speed) or speed < 0.0:
+                        speed = 0.0
+
+                    frame_rows.append(
+                        (veh_id_str, raw_a, raw_b, has_ll, angle, speed, elem.attrib.get("type"))
+                    )
+                    elem.clear()
+
+                elif tag == "timestep":
+                    if current_time is not None:
+                        if total_records + len(frame_rows) > max_records or len(frame_times) >= MAX_FRAMES:
+                            truncated = True
+                            elem.clear()
+                            if root is not None:
+                                root.clear()
+                            break
+
+                        frame_times.append(current_time)
+                        for veh_id_str, raw_a, raw_b, has_ll, angle, speed, type_attr in frame_rows:
+                            projected = _project_point(has_ll, raw_a, raw_b)
+                            if projected is None or not (
+                                math.isfinite(projected[0]) and math.isfinite(projected[1])
+                            ):
+                                skipped_rows += 1
+                                continue
+
+                            num_id = veh_id_map.get(veh_id_str)
+                            if num_id is None:
+                                num_id = next_veh_id
+                                next_veh_id += 1
+                                veh_id_map[veh_id_str] = num_id
+
+                            dx, dy = projected
+                            veh_ids.append(num_id)
+                            dx_arr.append(dx)
+                            dy_arr.append(dy)
+                            heading_arr.append(encode_heading_u16(angle))
+                            speed_arr.append(encode_speed_u16(speed))
+                            vtype_arr.append(classify_vtype(type_attr, veh_id_str))
+                            total_records += 1
+
+                            if speed > max_speed_seen:
+                                max_speed_seen = speed
+                            if net_data is None and coord_mode == "local_xy":
+                                sum_dx += dx
+                                sum_dy += dy
+                                count_for_mean += 1
+
+                        frame_offsets.append(total_records)
+                    frame_rows.clear()
+                    current_time = None
+                    elem.clear()
+                    if root is not None:
+                        root.clear()
+    finally:
+        raw_fh.close()
+
+    # Center local_xy simulations without .net.xml around FCD mean coordinates.
+    if net_data is None and coord_mode == "local_xy" and count_for_mean > 0:
+        mean_dx = sum_dx / count_for_mean
+        mean_dy = sum_dy / count_for_mean
+        if abs(mean_dx) > 1e-6 or abs(mean_dy) > 1e-6:
+            for i in range(total_records):
+                dx_arr[i] = dx_arr[i] - mean_dx
+                dy_arr[i] = dy_arr[i] - mean_dy
+
+    frame_count = len(frame_times)
+    dt = _compute_median_dt(frame_times)
+    duration = float(frame_times[-1] - frame_times[0]) if frame_count >= 2 else float(frame_count * dt)
+    eff_free_flow = (
+        free_flow_speed
+        if free_flow_speed > 0.0
+        else max(13.89, min(36.0, max_speed_seen * 1.05))
+    )
+
+    manifest: dict[str, object] = {
+        "schemaVersion": SUMOVIZ_SCHEMA_VERSION,
+        "name": name,
+        "description": description,
+        "scenarioTag": scenario_tag,
+        "coordMode": coord_mode,
+        "originLon": origin_lon,
+        "originLat": origin_lat,
+        "dt": dt,
+        "duration": duration,
+        "warmupSec": max(0.0, warmup_sec),
+        "seedCount": max(1, seed_count),
+        "freeFlowSpeedMps": eff_free_flow,
+        "haltingThresholdMps": max(0.0, halting_threshold),
+        "vTypes": list(VTYPE_NAMES),
+    }
+    flags = 0
+    if lanes_out:
+        manifest["network"] = {"lanes": lanes_out}
+        flags = 1
+
+    manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+        raise ValueError(
+            f"Manifest exceeds 64 MiB browser cap ({len(manifest_bytes)} bytes). Reduce network lane count."
+        )
+
+    header = struct.pack(
+        "<4sHHII",
+        SUMOVIZ_MAGIC,
+        SUMOVIZ_SCHEMA_VERSION,
+        flags,
+        len(manifest_bytes),
+        frame_count,
+    )
+
+    out = bytearray()
+    out += header
+    out += manifest_bytes
+    out += b"\x00" * _pad4_len(len(manifest_bytes))
+    out += _array_to_le_bytes(frame_times)
+    out += _array_to_le_bytes(frame_offsets)
+    out += _array_to_le_bytes(veh_ids)
+    out += _array_to_le_bytes(dx_arr)
+    out += _array_to_le_bytes(dy_arr)
+    out += _array_to_le_bytes(heading_arr)
+    out += _array_to_le_bytes(speed_arr)
+    out += _array_to_le_bytes(vtype_arr)
+    out += b"\x00" * _pad4_len(total_records)
+
+    stats: dict[str, object] = {
+        "coordMode": coord_mode,
+        "originLon": origin_lon,
+        "originLat": origin_lat,
+        "frameCount": frame_count,
+        "totalRecords": total_records,
+        "uniqueVehicles": len(veh_id_map),
+        "laneCount": len(lanes_out),
+        "dt": dt,
+        "duration": duration,
+        "skippedRows": skipped_rows,
+        "truncatedAtCap": truncated,
+        "uncompressedBytes": len(out),
+    }
+    return bytes(out), stats
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Convert SUMO .fcd.xml(.gz) + optional .net.xml(.gz) into a .sumoviz v1 binary bundle."
+    )
+    p.add_argument("--net", type=Path, default=None, help="Optional SUMO .net.xml or .net.xml.gz file.")
+    p.add_argument("--fcd", type=Path, required=True, help="Input SUMO .fcd.xml or .fcd.xml.gz file.")
+    p.add_argument("-o", "--output", type=Path, required=True, help="Output .sumoviz path.")
+    p.add_argument("--name", type=str, default=None, help="Scenario display name.")
+    p.add_argument(
+        "--description",
+        type=str,
+        default="Converted locally with tools/sumo_to_sumoviz.py.",
+        help="Short scenario description.",
+    )
+    p.add_argument("--scenario-tag", type=str, default="", help="Optional scenario label (e.g. 'Baseline').")
+    p.add_argument("--warmup", type=float, default=0.0, help="Warm-up duration excluded from KPIs (seconds).")
+    p.add_argument("--seed-count", type=int, default=1, help="Number of random seeds represented (default: 1).")
+    p.add_argument(
+        "--free-flow-speed",
+        type=float,
+        default=0.0,
+        help="Free-flow reference speed in m/s (0 = auto-infer from data, min 13.89 m/s).",
+    )
+    p.add_argument(
+        "--halting-threshold",
+        type=float,
+        default=0.1,
+        help="Speed threshold in m/s below which a vehicle counts as halted (default: 0.1).",
+    )
+    p.add_argument(
+        "--max-records",
+        type=int,
+        default=DEFAULT_MAX_RECORDS,
+        help=f"Maximum vehicle-step records to emit at clean frame boundaries (default: {DEFAULT_MAX_RECORDS:,}).",
+    )
+    p.add_argument("--gzip", action="store_true", help="Gzip-compress output payload (auto-detected by SUMO Lens).")
+    return p
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.max_records <= 0:
+        print("[error] --max-records must be positive.", file=sys.stderr)
+        return 2
+    if not args.fcd.is_file():
+        print(f"[error] FCD file not found: {args.fcd}", file=sys.stderr)
+        return 2
+    if args.net is not None and not args.net.is_file():
+        print(f"[error] Network file not found: {args.net}", file=sys.stderr)
+        return 2
+
+    scenario_name = args.name or re.sub(
+        r"(?:\.fcd)?\.xml(?:\.gz)?$", "", args.fcd.name, flags=re.IGNORECASE
+    )
+
+    try:
+        net_data = parse_net_xml(args.net) if args.net is not None else None
+        payload, stats = convert_fcd_to_sumoviz(
+            args.fcd,
+            net_data,
+            name=scenario_name,
+            description=args.description,
+            scenario_tag=args.scenario_tag,
+            warmup_sec=args.warmup,
+            seed_count=args.seed_count,
+            free_flow_speed=args.free_flow_speed,
+            halting_threshold=args.halting_threshold,
+            max_records=args.max_records,
+        )
+    except ValueError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
+
+    final_bytes = gzip.compress(payload, compresslevel=6, mtime=0) if args.gzip else payload
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = args.output.with_suffix(args.output.suffix + ".tmp")
+    tmp_path.write_bytes(final_bytes)
+    tmp_path.replace(args.output)
+
+    if stats["truncatedAtCap"]:
+        print(
+            f"[warn] Reached --max-records={args.max_records:,}; stopped cleanly at frame boundary "
+            f"({stats['frameCount']} frames, {stats['totalRecords']:,} records).",
+            file=sys.stderr,
+        )
+    if stats["skippedRows"]:
+        print(f"[warn] Skipped {stats['skippedRows']} invalid/non-finite rows.", file=sys.stderr)
+
+    ratio = (len(final_bytes) / len(payload)) * 100.0 if payload else 0.0
+    print(
+        f"Wrote {args.output} ({len(final_bytes):,} bytes"
+        + (f", gzip {ratio:.1f}% of {len(payload):,} B" if args.gzip else "")
+        + f") | mode={stats['coordMode']} | frames={stats['frameCount']} "
+        f"| records={stats['totalRecords']:,} | vehicles={stats['uniqueVehicles']:,} "
+        f"| lanes={stats['laneCount']:,} | dt={stats['dt']:.3g}s | duration={stats['duration']:.1f}s"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

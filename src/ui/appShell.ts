@@ -1,0 +1,1255 @@
+import type {
+  BasemapProvider,
+  CameraPreset,
+  ColorMode,
+  ScenarioDelta,
+  ScenarioKpis,
+  ThemeId,
+} from '../core/types';
+import { getSpeedRampHex } from '../render/palettes';
+import type { BasemapConfig } from '../render/basemapAdapter';
+import type { VideoDurationCap } from '../export/exporter';
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function makeSvg(size: number, pathDs: string[], strokeWidth = 1.75): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', String(strokeWidth));
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of pathDs) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+export interface AppShellCallbacks {
+  onSelectVariant: (variant: 'baseline' | 'intervention') => void;
+  onThemeChange: (theme: ThemeId) => void;
+  onTogglePlay: () => void;
+  onStep: (deltaFrames: number) => void;
+  onScrub: (timeSec: number) => void;
+  onSpeedChange: (rate: number) => void;
+  onColorModeChange: (mode: ColorMode) => void;
+  onCameraPreset: (preset: CameraPreset) => void;
+  onHaltingThresholdChange: (mps: number) => void;
+  onLoadDemo: (demoId: 'nyc-corridor' | 'blueprint-grid') => void;
+  onFilesSelected: (files: File[]) => void;
+  onCancelLoad: () => void;
+  onSaveBasemapConfig: (cfg: BasemapConfig) => void;
+  onClearByoKey: () => void;
+  onExportPng: (opts: { title: string; includeHud: boolean; fitMode: 'crop-16-9' | 'native' }) => void;
+  onStartRecording: (opts: {
+    title: string;
+    includeHud: boolean;
+    fitMode: 'crop-16-9' | 'native';
+    durationCap: VideoDurationCap;
+  }) => void;
+  onStopRecording: () => void;
+  onCancelRecording: () => void;
+  onReloadContext: () => void;
+}
+
+export interface InspectorState {
+  kpis: ScenarioKpis;
+  baselineKpis?: ScenarioKpis;
+  interventionKpis?: ScenarioKpis;
+  delta?: ScenarioDelta;
+  activeVariant: 'baseline' | 'intervention';
+  coordMode: 'wgs84' | 'local_xy';
+  lod: '3d' | 'dots';
+  p95FrameMs: number;
+  zoom: number;
+  liveActiveVehicles: number;
+  liveHaltedVehicles: number;
+  liveSpeedKmh: number;
+  subsampled?: boolean;
+}
+
+export class AppShell {
+  readonly root: HTMLElement;
+  readonly mapContainer: HTMLDivElement;
+  readonly exportPreviewCanvas: HTMLCanvasElement;
+
+  private readonly cb: AppShellCallbacks;
+  private readonly liveRegion: HTMLDivElement;
+  private readonly noticeBanner: HTMLDivElement;
+  private readonly noticeText: HTMLSpanElement;
+  private noticeTimer: number | null = null;
+
+  private readonly scenarioNameEl: HTMLSpanElement;
+  private readonly scenarioSubEl: HTMLSpanElement;
+  private readonly variantGroup: HTMLDivElement;
+  private readonly btnBaseline: HTMLButtonElement;
+  private readonly btnIntervention: HTMLButtonElement;
+  private readonly deltaPill: HTMLDivElement;
+
+  private readonly themeSelect: HTMLSelectElement;
+  private readonly playBtn: HTMLButtonElement;
+  private readonly scrubber: HTMLInputElement;
+  private readonly scrubberStart: HTMLSpanElement;
+  private readonly scrubberEnd: HTMLSpanElement;
+  private readonly clockEl: HTMLSpanElement;
+  private readonly speedSelect: HTMLSelectElement;
+  private readonly btnColorSpeed: HTMLButtonElement;
+  private readonly btnColorType: HTMLButtonElement;
+  private readonly presetBtns: Map<CameraPreset, HTMLButtonElement> = new Map();
+
+  private readonly legendStrip: HTMLDivElement;
+  private readonly legendSpeedBar: HTMLDivElement;
+  private readonly legendSpeedRow: HTMLDivElement;
+  private readonly legendTypeRow: HTMLDivElement;
+  private readonly attributionPill: HTMLDivElement;
+
+  private readonly inspectorDrawer: HTMLElement;
+  private readonly inspectorBtn: HTMLButtonElement;
+  private readonly provenanceBadge: HTMLDivElement;
+  private readonly kpiSmsVal: HTMLDivElement;
+  private readonly kpiSmsSub: HTMLDivElement;
+  private readonly kpiHaltedVal: HTMLDivElement;
+  private readonly kpiHaltedSub: HTMLDivElement;
+  private readonly kpiDelayVal: HTMLDivElement;
+  private readonly kpiBtiSub: HTMLDivElement;
+  private readonly kpiPeakVal: HTMLDivElement;
+  private readonly kpiUniqueSub: HTMLDivElement;
+  private readonly haltingSelect: HTMLSelectElement;
+  private readonly compareSection: HTMLDivElement;
+  private readonly compareBody: HTMLTableSectionElement;
+  private readonly diagCoord: HTMLSpanElement;
+  private readonly diagLod: HTMLSpanElement;
+  private readonly diagFrameMs: HTMLSpanElement;
+  private readonly diagTeleports: HTMLSpanElement;
+
+  private readonly loadModal: HTMLDivElement;
+  private readonly loadTabBtns: Map<string, HTMLButtonElement> = new Map();
+  private readonly loadTabPanels: Map<string, HTMLDivElement> = new Map();
+  private readonly progressBox: HTMLDivElement;
+  private readonly progressText: HTMLSpanElement;
+  private readonly progressFill: HTMLDivElement;
+  private readonly loadErrorBox: HTMLDivElement;
+  private readonly loadErrorMsg: HTMLDivElement;
+  private readonly loadErrorColabBtn: HTMLButtonElement;
+  private readonly fileInput: HTMLInputElement;
+  private readonly providerSelect: HTMLSelectElement;
+  private readonly apiKeyGroup: HTMLDivElement;
+  private readonly apiKeyInput: HTMLInputElement;
+  private readonly customUrlGroup: HTMLDivElement;
+  private readonly customUrlInput: HTMLInputElement;
+  private readonly rememberCheck: HTMLInputElement;
+
+  private readonly exportModal: HTMLDivElement;
+  private readonly exportTitleInput: HTMLInputElement;
+  private readonly exportHudCheck: HTMLInputElement;
+  private readonly exportCropCheck: HTMLInputElement;
+  private readonly exportDurationSelect: HTMLSelectElement;
+  private readonly exportCodecLabel: HTMLSpanElement;
+  private readonly exportRecordBtn: HTMLButtonElement;
+  private readonly exportStopBtn: HTMLButtonElement;
+  private readonly exportCancelBtn: HTMLButtonElement;
+  private readonly exportStatus: HTMLSpanElement;
+
+  private readonly windowDropOverlay: HTMLDivElement;
+  private readonly webglFallback: HTMLDivElement;
+
+  private currentTheme: ThemeId = 'paper';
+  private supportedMime: string | null = null;
+  private isExportOpen = false;
+  private isRecording = false;
+  private isPlaying = true;
+  private isLoadOpen = false;
+  private isInspectorOpen = false;
+  private lastFocusedEl: HTMLElement | null = null;
+
+  constructor(root: HTMLElement, cb: AppShellCallbacks, initialCodec: string | null) {
+    this.root = root;
+    this.cb = cb;
+    this.supportedMime = initialCodec;
+
+    // Polite ARIA live announcer for screen readers
+    this.liveRegion = el('div', 'sr-only');
+    this.liveRegion.setAttribute('aria-live', 'polite');
+
+    // Full-bleed viewport & map container
+    const viewport = el('div', 'viewport');
+    this.mapContainer = el('div', 'map-container');
+    this.mapContainer.setAttribute('role', 'region');
+    this.mapContainer.setAttribute('aria-label', '3D SUMO traffic simulation canvas');
+    viewport.appendChild(this.mapContainer);
+
+    // Top-Left brand + active scenario + A/B toggle
+    const hudTopLeft = el('div', 'hud-top-left');
+    const brandBar = el('div', 'brand-bar float-surface');
+    const brandMark = el('div', 'brand-mark');
+    const logo = el('div', 'brand-logo');
+    logo.appendChild(makeSvg(15, ['M4 17L9 7l5 10', 'M13 13l3-6 4 10'], 2.2));
+    const h1 = el('h1', 'brand-title', 'SUMO Lens');
+    brandMark.append(logo, h1);
+
+    const scenarioMeta = el('div', 'scenario-meta');
+    this.scenarioNameEl = el('span', 'scenario-name', 'Midtown NYC — 6th Ave Corridor');
+    this.scenarioSubEl = el('span', 'scenario-sub', 'Illustrative demo · Local-only');
+    scenarioMeta.append(this.scenarioNameEl, this.scenarioSubEl);
+
+    this.variantGroup = el('div', 'segmented');
+    this.variantGroup.setAttribute('role', 'group');
+    this.variantGroup.setAttribute('aria-label', 'Scenario comparison switch');
+    this.btnBaseline = el('button', 'segmented-btn', 'Baseline');
+    this.btnBaseline.id = 'btn-variant-baseline';
+    this.btnBaseline.type = 'button';
+    this.btnBaseline.setAttribute('aria-pressed', 'true');
+    this.btnBaseline.addEventListener('click', () => this.cb.onSelectVariant('baseline'));
+
+    this.btnIntervention = el('button', 'segmented-btn', 'Intervention');
+    this.btnIntervention.id = 'btn-variant-intervention';
+    this.btnIntervention.type = 'button';
+    this.btnIntervention.setAttribute('aria-pressed', 'false');
+    this.btnIntervention.addEventListener('click', () => this.cb.onSelectVariant('intervention'));
+    this.variantGroup.append(this.btnBaseline, this.btnIntervention);
+
+    brandBar.append(brandMark, scenarioMeta, this.variantGroup);
+    this.deltaPill = el('div', 'delta-pill float-surface');
+    this.deltaPill.hidden = true;
+    hudTopLeft.append(brandBar, this.deltaPill);
+
+    // Top-Right minimalist action bar (Colab nested strictly inside Load Data!)
+    const hudTopRight = el('div', 'hud-top-right');
+    const actionBar = el('div', 'action-bar float-surface');
+
+    this.themeSelect = el('select', 'select-compact');
+    this.themeSelect.id = 'select-theme';
+    this.themeSelect.setAttribute('aria-label', 'Map theme');
+    for (const [val, label] of [
+      ['paper', 'Paper 3D'],
+      ['slate', 'Slate 3D'],
+      ['blueprint', 'Blueprint 3D'],
+    ]) {
+      const opt = el('option', undefined, label);
+      opt.value = val;
+      this.themeSelect.appendChild(opt);
+    }
+    this.themeSelect.addEventListener('change', () => {
+      this.cb.onThemeChange(this.themeSelect.value as ThemeId);
+    });
+
+    const loadBtn = el('button', 'btn btn-outline', 'Load Data');
+    loadBtn.id = 'btn-load-data';
+    loadBtn.type = 'button';
+    loadBtn.prepend(makeSvg(14, ['M12 3v12', 'm7 10 5 5 5-5', 'M5 21h14']));
+    loadBtn.addEventListener('click', () => this.openLoadModal('files'));
+
+    this.inspectorBtn = el('button', 'btn btn-outline', 'Inspector');
+    this.inspectorBtn.id = 'btn-inspector';
+    this.inspectorBtn.type = 'button';
+    this.inspectorBtn.setAttribute('aria-expanded', 'false');
+    this.inspectorBtn.prepend(makeSvg(14, ['M4 20h16', 'M7 16v-5', 'M12 16V7', 'M17 16v-3']));
+    this.inspectorBtn.addEventListener('click', () => this.toggleInspector());
+
+    const exportBtn = el('button', 'btn btn-primary', 'Export Clip');
+    exportBtn.id = 'btn-export-clip';
+    exportBtn.type = 'button';
+    exportBtn.prepend(makeSvg(14, ['M15 10l4.5-2.5v9L15 14', 'M4 6h11v12H4z']));
+    exportBtn.addEventListener('click', () => this.openExportModal());
+
+    actionBar.append(this.themeSelect, loadBtn, this.inspectorBtn, exportBtn);
+    hudTopRight.appendChild(actionBar);
+
+    // Status Notice Banner
+    this.noticeBanner = el('div', 'notice-banner float-surface');
+    this.noticeBanner.setAttribute('role', 'status');
+    this.noticeBanner.hidden = true;
+    this.noticeText = el('span');
+    const noticeClose = el('button', 'btn btn-icon', '×');
+    noticeClose.type = 'button';
+    noticeClose.setAttribute('aria-label', 'Dismiss notice');
+    noticeClose.addEventListener('click', () => {
+      this.noticeBanner.hidden = true;
+    });
+    this.noticeBanner.append(this.noticeText, noticeClose);
+
+    // Compact Legend Strip
+    this.legendStrip = el('div', 'legend-strip float-surface');
+    this.legendSpeedRow = el('div');
+    this.legendSpeedRow.style.display = 'inline-flex';
+    this.legendSpeedRow.style.alignItems = 'center';
+    this.legendSpeedRow.style.gap = '7px';
+    const lblStop = el('span', 'mono', '0');
+    this.legendSpeedBar = el('div', 'speed-gradient-bar');
+    const lblFree = el('span', 'mono', 'Free-flow');
+    this.legendSpeedRow.append(lblStop, this.legendSpeedBar, lblFree);
+
+    this.legendTypeRow = el('div', 'class-dots');
+    this.legendTypeRow.style.display = 'none';
+    this.legendStrip.append(this.legendSpeedRow, this.legendTypeRow);
+
+    // Compact Attribution Pill
+    this.attributionPill = el('div', 'attribution-pill float-surface');
+    this.attributionPill.append(document.createTextNode('Tiles: '));
+    const ofmLink = el('a', undefined, 'OpenFreeMap');
+    ofmLink.href = 'https://openfreemap.org';
+    ofmLink.target = '_blank';
+    ofmLink.rel = 'noopener noreferrer';
+    const osmLink = el('a', undefined, 'OpenStreetMap');
+    osmLink.href = 'https://www.openstreetmap.org/copyright';
+    osmLink.target = '_blank';
+    osmLink.rel = 'noopener noreferrer';
+    this.attributionPill.append(ofmLink, document.createTextNode(' · © '), osmLink);
+
+    // Bottom Scrubber Capsule
+    const hudBottom = el('div', 'hud-bottom float-surface');
+    const stepBackBtn = el('button', 'btn btn-icon');
+    stepBackBtn.type = 'button';
+    stepBackBtn.setAttribute('aria-label', 'Step backward');
+    stepBackBtn.appendChild(makeSvg(15, ['M19 20L9 12l10-8v16z', 'M5 19V5']));
+    stepBackBtn.addEventListener('click', () => this.cb.onStep(-1));
+
+    this.playBtn = el('button', 'btn btn-primary btn-icon');
+    this.playBtn.id = 'btn-play-pause';
+    this.playBtn.type = 'button';
+    this.playBtn.setAttribute('aria-label', 'Pause simulation');
+    this.playBtn.appendChild(makeSvg(15, ['M7 5h3v14H7z', 'M14 5h3v14h-3z']));
+    this.playBtn.addEventListener('click', () => this.cb.onTogglePlay());
+
+    const stepFwdBtn = el('button', 'btn btn-icon');
+    stepFwdBtn.type = 'button';
+    stepFwdBtn.setAttribute('aria-label', 'Step forward');
+    stepFwdBtn.appendChild(makeSvg(15, ['M5 4l10 8-10 8V4z', 'M19 5v14']));
+    stepFwdBtn.addEventListener('click', () => this.cb.onStep(1));
+
+    const scrubberWrap = el('div', 'scrubber-wrap');
+    this.scrubber = el('input', 'scrubber-range');
+    this.scrubber.id = 'timeline-scrubber';
+    this.scrubber.type = 'range';
+    this.scrubber.min = '0';
+    this.scrubber.max = '120';
+    this.scrubber.step = '0.1';
+    this.scrubber.value = '0';
+    this.scrubber.setAttribute('aria-label', 'Simulation timeline');
+    this.scrubber.addEventListener('input', () => this.cb.onScrub(Number(this.scrubber.value)));
+    const scrubMeta = el('div', 'scrubber-meta mono');
+    this.scrubberStart = el('span', undefined, '00:00');
+    this.scrubberEnd = el('span', undefined, '02:00');
+    scrubMeta.append(this.scrubberStart, this.scrubberEnd);
+    scrubberWrap.append(this.scrubber, scrubMeta);
+
+    this.clockEl = el('span', 'clock-readout mono', '00:00.0');
+
+    this.speedSelect = el('select', 'select-compact mono');
+    this.speedSelect.id = 'select-speed';
+    this.speedSelect.setAttribute('aria-label', 'Playback speed multiplier');
+    for (const r of [0.5, 1, 2, 4, 8]) {
+      const opt = el('option', undefined, `${r}×`);
+      opt.value = String(r);
+      if (r === 1) opt.selected = true;
+      this.speedSelect.appendChild(opt);
+    }
+    this.speedSelect.addEventListener('change', () => this.cb.onSpeedChange(Number(this.speedSelect.value)));
+
+    const colorGroup = el('div', 'segmented');
+    colorGroup.setAttribute('role', 'group');
+    colorGroup.setAttribute('aria-label', 'Vehicle color encoding');
+    this.btnColorSpeed = el('button', 'segmented-btn', 'Speed');
+    this.btnColorSpeed.type = 'button';
+    this.btnColorSpeed.setAttribute('aria-pressed', 'true');
+    this.btnColorSpeed.addEventListener('click', () => this.cb.onColorModeChange('speed'));
+    this.btnColorType = el('button', 'segmented-btn', 'Class');
+    this.btnColorType.type = 'button';
+    this.btnColorType.setAttribute('aria-pressed', 'false');
+    this.btnColorType.addEventListener('click', () => this.cb.onColorModeChange('type'));
+    colorGroup.append(this.btnColorSpeed, this.btnColorType);
+
+    const camGroup = el('div', 'segmented');
+    camGroup.setAttribute('role', 'group');
+    camGroup.setAttribute('aria-label', 'Camera angle presets');
+    for (const [preset, label] of [
+      ['hero', '3D'],
+      ['street', 'Street'],
+      ['plan', 'Plan'],
+      ['orbit', 'Orbit'],
+    ] as [CameraPreset, string][]) {
+      const b = el('button', 'segmented-btn', label);
+      b.id = `btn-cam-${preset}`;
+      b.type = 'button';
+      b.setAttribute('aria-pressed', preset === 'hero' ? 'true' : 'false');
+      b.addEventListener('click', () => this.cb.onCameraPreset(preset));
+      this.presetBtns.set(preset, b);
+      camGroup.appendChild(b);
+    }
+
+    hudBottom.append(
+      stepBackBtn,
+      this.playBtn,
+      stepFwdBtn,
+      scrubberWrap,
+      this.clockEl,
+      this.speedSelect,
+      el('div', 'divider-v'),
+      colorGroup,
+      camGroup
+    );
+
+    // Collapsible Right Inspector Drawer (closed by default for clean demos/clips)
+    this.inspectorDrawer = el('aside', 'inspector-drawer float-surface');
+    this.inspectorDrawer.id = 'inspector-drawer';
+    this.inspectorDrawer.setAttribute('aria-label', 'Traffic KPI inspector');
+    this.inspectorDrawer.hidden = true;
+
+    const drawerHeader = el('div', 'drawer-header');
+    drawerHeader.appendChild(el('h2', 'drawer-title', 'Traffic KPIs & Diagnostics'));
+    const drawerClose = el('button', 'btn btn-icon', '×');
+    drawerClose.type = 'button';
+    drawerClose.setAttribute('aria-label', 'Close inspector');
+    drawerClose.addEventListener('click', () => this.toggleInspector(false));
+    drawerHeader.appendChild(drawerClose);
+
+    const drawerBody = el('div', 'drawer-body');
+    this.provenanceBadge = el('div', 'provenance-badge', 'Single-seed run (no confidence interval)');
+
+    const kpiGrid = el('div', 'kpi-grid');
+    const makeKpiCell = (label: string) => {
+      const cell = el('div', 'kpi-cell');
+      cell.appendChild(el('span', 'kpi-label', label));
+      const val = el('div', 'kpi-val mono', '—');
+      const sub = el('div', 'kpi-sub mono', '');
+      cell.append(val, sub);
+      kpiGrid.appendChild(cell);
+      return { val, sub };
+    };
+    const sms = makeKpiCell('Space-Mean Speed');
+    this.kpiSmsVal = sms.val;
+    this.kpiSmsSub = sms.sub;
+    const halted = makeKpiCell('Halted Vehicles');
+    this.kpiHaltedVal = halted.val;
+    this.kpiHaltedSub = halted.sub;
+    const delay = makeKpiCell('Mean Delay / Veh');
+    this.kpiDelayVal = delay.val;
+    this.kpiBtiSub = delay.sub;
+    const peak = makeKpiCell('Peak Active Veh');
+    this.kpiPeakVal = peak.val;
+    this.kpiUniqueSub = peak.sub;
+
+    const haltGroup = el('div', 'field-group');
+    const haltLbl = el('label', 'field-label', 'Halting Threshold Definition');
+    haltLbl.htmlFor = 'select-halting';
+    this.haltingSelect = el('select', 'select-compact mono');
+    this.haltingSelect.id = 'select-halting';
+    for (const [val, txt] of [
+      ['0.1', 'SUMO default (< 0.1 m/s)'],
+      ['1.4', 'HCM stopped (< 1.4 m/s)'],
+    ]) {
+      const o = el('option', undefined, txt);
+      o.value = val;
+      this.haltingSelect.appendChild(o);
+    }
+    this.haltingSelect.addEventListener('change', () => {
+      this.cb.onHaltingThresholdChange(Number(this.haltingSelect.value));
+    });
+    haltGroup.append(haltLbl, this.haltingSelect);
+
+    this.compareSection = el('div');
+    this.compareSection.appendChild(el('h3', 'section-label', 'Baseline vs. Intervention'));
+    const cmpTable = el('table', 'compare-table mono');
+    const thead = el('thead');
+    const hRow = el('tr');
+    for (const h of ['Metric', 'Base', 'Intv', 'Δ']) hRow.appendChild(el('th', undefined, h));
+    thead.appendChild(hRow);
+    this.compareBody = el('tbody');
+    cmpTable.append(thead, this.compareBody);
+    this.compareSection.appendChild(cmpTable);
+
+    const diagSection = el('div');
+    diagSection.appendChild(el('h3', 'section-label', 'Render & Quality Diagnostics'));
+    const makeDiagRow = (k: string) => {
+      const r = el('div', 'diag-row mono');
+      r.appendChild(el('span', undefined, k));
+      const v = el('span', undefined, '—');
+      r.appendChild(v);
+      diagSection.appendChild(r);
+      return v;
+    };
+    this.diagCoord = makeDiagRow('Coord Mode');
+    this.diagLod = makeDiagRow('Vehicle LOD');
+    this.diagFrameMs = makeDiagRow('P95 Frame Time');
+    this.diagTeleports = makeDiagRow('Teleport Jumps');
+
+    drawerBody.append(this.provenanceBadge, kpiGrid, haltGroup, this.compareSection, diagSection);
+    this.inspectorDrawer.append(drawerHeader, drawerBody);
+
+    // Build Load Data Modal
+    this.loadModal = el('div', 'modal-backdrop');
+    this.loadModal.id = 'modal-load-data';
+    this.loadModal.setAttribute('role', 'dialog');
+    this.loadModal.setAttribute('aria-modal', 'true');
+    this.loadModal.setAttribute('aria-label', 'Load SUMO data');
+    this.loadModal.hidden = true;
+    this.loadModal.addEventListener('click', (e) => {
+      if (e.target === this.loadModal) this.closeModals();
+    });
+
+    const loadCard = el('div', 'modal-card');
+    const loadHdr = el('div', 'modal-header');
+    const loadTitleGrp = el('div', 'modal-title-group');
+    loadTitleGrp.append(
+      el('h2', 'modal-title', 'Load Simulation Data'),
+      el('span', 'trust-badge', '100% Local · Zero Upload')
+    );
+    const loadClose = el('button', 'btn btn-icon', '×');
+    loadClose.type = 'button';
+    loadClose.setAttribute('aria-label', 'Close load dialog');
+    loadClose.addEventListener('click', () => this.closeModals());
+    loadHdr.append(loadTitleGrp, loadClose);
+
+    const loadTabs = el('div', 'tab-bar');
+    loadTabs.setAttribute('role', 'tablist');
+    for (const [id, label] of [
+      ['files', 'Files & Demos'],
+      ['heavy', 'Heavy Runs (CLI & Colab)'],
+      ['basemap', 'Map Style'],
+    ]) {
+      const tb = el('button', 'tab-btn', label);
+      tb.type = 'button';
+      tb.setAttribute('role', 'tab');
+      tb.setAttribute('aria-selected', id === 'files' ? 'true' : 'false');
+      tb.addEventListener('click', () => this.switchLoadTab(id));
+      this.loadTabBtns.set(id, tb);
+      loadTabs.appendChild(tb);
+    }
+
+    const loadBody = el('div', 'modal-body');
+
+    // Tab 1: Files & Demos
+    const tabFiles = el('div');
+    tabFiles.style.display = 'flex';
+    tabFiles.style.flexDirection = 'column';
+    tabFiles.style.gap = '14px';
+
+    const dropzone = el('div', 'dropzone');
+    dropzone.append(
+      makeSvg(28, ['M12 16V4', 'm7 9 5-5 5 5', 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'], 1.6),
+      el('p', 'dropzone-title', 'Drop .sumoviz or .net.xml + .fcd.xml'),
+      el('p', 'dropzone-hint', 'Drop your files here — parsing happens strictly inside a local Web Worker. Nothing leaves your browser.')
+    );
+    this.fileInput = el('input');
+    this.fileInput.type = 'file';
+    this.fileInput.multiple = true;
+    this.fileInput.accept = '.sumoviz,.gz,.xml';
+    this.fileInput.hidden = true;
+    this.fileInput.addEventListener('change', () => {
+      if (this.fileInput.files && this.fileInput.files.length > 0) {
+        this.cb.onFilesSelected(Array.from(this.fileInput.files));
+      }
+      this.fileInput.value = '';
+    });
+    const browseBtn = el('button', 'btn btn-primary', 'Choose Local Files');
+    browseBtn.type = 'button';
+    browseBtn.addEventListener('click', () => this.fileInput.click());
+    dropzone.append(browseBtn, this.fileInput);
+
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('drag-over');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag-over');
+      if (e.dataTransfer?.files.length) {
+        this.cb.onFilesSelected(Array.from(e.dataTransfer.files));
+      }
+    });
+
+    this.progressBox = el('div', 'progress-box');
+    this.progressBox.hidden = true;
+    const progRow = el('div');
+    progRow.style.display = 'flex';
+    progRow.style.justifyContent = 'space-between';
+    progRow.style.alignItems = 'center';
+    this.progressText = el('span', 'mono', 'Loading…');
+    this.progressText.style.fontSize = '11px';
+    const cancelLoadBtn = el('button', 'btn btn-outline', 'Cancel');
+    cancelLoadBtn.type = 'button';
+    cancelLoadBtn.addEventListener('click', () => this.cb.onCancelLoad());
+    progRow.append(this.progressText, cancelLoadBtn);
+    const track = el('div', 'progress-bar-track');
+    this.progressFill = el('div', 'progress-bar-fill');
+    track.appendChild(this.progressFill);
+    this.progressBox.append(progRow, track);
+
+    this.loadErrorBox = el('div', 'error-box');
+    this.loadErrorBox.hidden = true;
+    this.loadErrorMsg = el('div');
+    this.loadErrorColabBtn = el('button', 'btn btn-outline', 'Open Heavy Runs Guide (CLI & Colab)');
+    this.loadErrorColabBtn.type = 'button';
+    this.loadErrorColabBtn.hidden = true;
+    this.loadErrorColabBtn.addEventListener('click', () => this.switchLoadTab('heavy'));
+    this.loadErrorBox.append(this.loadErrorMsg, this.loadErrorColabBtn);
+
+    const demoHeader = el('h3', 'section-label', 'Built-In Instant Demos');
+    const demoGrid = el('div', 'demo-grid');
+    const makeDemoCard = (id: 'nyc-corridor' | 'blueprint-grid', title: string, sub: string) => {
+      const card = el('button', 'demo-card');
+      card.type = 'button';
+      card.append(el('span', 'demo-card-title', title), el('span', 'demo-card-sub', sub));
+      card.addEventListener('click', () => {
+        this.cb.onLoadDemo(id);
+        this.closeModals();
+      });
+      return card;
+    };
+    demoGrid.append(
+      makeDemoCard(
+        'nyc-corridor',
+        'Midtown NYC — 6th Ave Corridor',
+        'OpenFreeMap 3D buildings · Baseline vs. Green Wave + TSP'
+      ),
+      makeDemoCard(
+        'blueprint-grid',
+        'Synthetic 4-Way Grid (Blueprint 3D)',
+        'Zero-egress local XY academic benchmark · Offline drafting floor'
+      )
+    );
+
+    tabFiles.append(dropzone, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
+    this.loadTabPanels.set('files', tabFiles);
+
+    // Tab 2: Heavy Runs (Local CLI for NDA + Google Colab)
+    const tabHeavy = el('div');
+    tabHeavy.style.display = 'none';
+    tabHeavy.style.flexDirection = 'column';
+    tabHeavy.style.gap = '12px';
+
+    const cliCmd = 'python3 tools/sumo_to_sumoviz.py --net osm.net.xml --fcd fcd.xml -o run.sumoviz --gzip';
+    const cliCode = el('div', 'code-block', cliCmd);
+    const copyCliBtn = el('button', 'btn btn-outline', 'Copy CLI Command');
+    copyCliBtn.type = 'button';
+    copyCliBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(cliCmd);
+        this.showNotice('Copied local CLI command to clipboard.');
+      } catch {
+        this.showNotice('Select and copy the CLI command manually.');
+      }
+    });
+
+    const colabLink = el('a', 'btn btn-primary', 'Open sumo_runner.ipynb in Google Colab');
+    colabLink.href = 'https://colab.research.google.com/github/Safadiyazan/Cesium-SUMO/blob/main/colab/sumo_runner.ipynb';
+    colabLink.target = '_blank';
+    colabLink.rel = 'noopener noreferrer';
+    colabLink.style.textDecoration = 'none';
+    colabLink.style.width = 'fit-content';
+
+    tabHeavy.append(
+      el('h3', 'section-label', 'Option A — Local Python CLI (NDA / City DOT Networks)'),
+      el(
+        'p',
+        'dropzone-hint',
+        'Keep confidential data completely offline. Streams multi-GB .fcd.xml files with zero external Python dependencies into a compact 17 B/record .sumoviz v1 binary bundle.'
+      ),
+      cliCode,
+      copyCliBtn,
+      el('h3', 'section-label', 'Option B — Free Google Colab Companion (Cloud SUMO + TraCI)'),
+      el(
+        'p',
+        'dropzone-hint',
+        'No local SUMO installed? Run heavy simulations and TraCI A/B sweeps inside Colab, then download baseline.sumoviz and intervention.sumoviz to inspect and record here.'
+      ),
+      colabLink
+    );
+    this.loadTabPanels.set('heavy', tabHeavy);
+
+    // Tab 3: Basemap Adapter (BYO Key with session-only default)
+    const tabBasemap = el('div');
+    tabBasemap.style.display = 'none';
+    tabBasemap.style.flexDirection = 'column';
+    tabBasemap.style.gap = '12px';
+
+    const provGroup = el('div', 'field-group');
+    const provLbl = el('label', 'field-label', 'Map Provider');
+    provLbl.htmlFor = 'select-provider';
+    this.providerSelect = el('select', 'text-input');
+    this.providerSelect.id = 'select-provider';
+    for (const [val, txt] of [
+      ['osm-free', 'OpenFreeMap 3D (Default · Zero API Key)'],
+      ['mapbox-byo', 'Mapbox GL Style (BYO Public Token)'],
+      ['custom-byo', 'Custom HTTPS Vector Style URL'],
+    ]) {
+      const o = el('option', undefined, txt);
+      o.value = val;
+      this.providerSelect.appendChild(o);
+    }
+    provGroup.append(provLbl, this.providerSelect);
+
+    this.apiKeyGroup = el('div', 'field-group');
+    const keyLbl = el('label', 'field-label', 'API Key / Public Token');
+    keyLbl.htmlFor = 'input-api-key';
+    this.apiKeyInput = el('input', 'text-input mono');
+    this.apiKeyInput.id = 'input-api-key';
+    this.apiKeyInput.type = 'password';
+    this.apiKeyInput.autocomplete = 'off';
+    this.apiKeyInput.placeholder = 'pk.eyJ…';
+    this.apiKeyGroup.append(keyLbl, this.apiKeyInput);
+
+    this.customUrlGroup = el('div', 'field-group');
+    const urlLbl = el('label', 'field-label', 'Style JSON URL (HTTPS only)');
+    urlLbl.htmlFor = 'input-style-url';
+    this.customUrlInput = el('input', 'text-input mono');
+    this.customUrlInput.id = 'input-style-url';
+    this.customUrlInput.type = 'url';
+    this.customUrlInput.placeholder = 'https://example.com/style.json';
+    this.customUrlGroup.append(urlLbl, this.customUrlInput);
+
+    const remRow = el('label', 'checkbox-row');
+    this.rememberCheck = el('input');
+    this.rememberCheck.type = 'checkbox';
+    remRow.append(this.rememberCheck, document.createTextNode('Remember on this device (HTTPS/localhost only; defaults to session-only)'));
+
+    const privacyNote = el(
+      'p',
+      'dropzone-hint',
+      'Privacy note: When using external map tiles, your browser fetches tiles for the visible viewport coordinates. Use Blueprint 3D mode for zero network egress.'
+    );
+
+    const adapterBtns = el('div');
+    adapterBtns.style.display = 'flex';
+    adapterBtns.style.gap = '8px';
+    const applyAdapterBtn = el('button', 'btn btn-primary', 'Apply Adapter');
+    applyAdapterBtn.type = 'button';
+    applyAdapterBtn.addEventListener('click', () => {
+      this.cb.onSaveBasemapConfig({
+        provider: this.providerSelect.value as BasemapProvider,
+        apiKey: this.apiKeyInput.value.trim() || undefined,
+        customStyleUrl: this.customUrlInput.value.trim() || undefined,
+        rememberOnDevice: this.rememberCheck.checked,
+      });
+      this.closeModals();
+    });
+    const clearKeyBtn = el('button', 'btn btn-danger', 'Clear Key');
+    clearKeyBtn.type = 'button';
+    clearKeyBtn.addEventListener('click', () => {
+      this.apiKeyInput.value = '';
+      this.customUrlInput.value = '';
+      this.providerSelect.value = 'osm-free';
+      this.rememberCheck.checked = false;
+      this.syncAdapterFields();
+      this.cb.onClearByoKey();
+    });
+    adapterBtns.append(applyAdapterBtn, clearKeyBtn);
+
+    this.providerSelect.addEventListener('change', () => this.syncAdapterFields());
+    this.syncAdapterFields();
+    tabBasemap.append(provGroup, this.apiKeyGroup, this.customUrlGroup, remRow, privacyNote, adapterBtns);
+    this.loadTabPanels.set('basemap', tabBasemap);
+
+    loadBody.append(tabFiles, tabHeavy, tabBasemap);
+    loadCard.append(loadHdr, loadTabs, loadBody);
+    this.loadModal.appendChild(loadCard);
+
+    // Export Clip Studio Modal
+    this.exportModal = el('div', 'modal-backdrop');
+    this.exportModal.id = 'modal-export-clip';
+    this.exportModal.setAttribute('role', 'dialog');
+    this.exportModal.setAttribute('aria-modal', 'true');
+    this.exportModal.setAttribute('aria-label', 'Export presentation clip or snapshot');
+    this.exportModal.hidden = true;
+    this.exportModal.addEventListener('click', (e) => {
+      if (e.target === this.exportModal && !this.isRecording) this.closeModals();
+    });
+
+    const expCard = el('div', 'modal-card');
+    const expHdr = el('div', 'modal-header');
+    const expTitleGrp = el('div', 'modal-title-group');
+    this.exportCodecLabel = el('span', 'trust-badge mono', this.describeCodec(initialCodec));
+    expTitleGrp.append(el('h2', 'modal-title', 'Export Clip Studio'), this.exportCodecLabel);
+    const expClose = el('button', 'btn btn-icon', '×');
+    expClose.type = 'button';
+    expClose.setAttribute('aria-label', 'Close export studio');
+    expClose.addEventListener('click', () => {
+      if (!this.isRecording) this.closeModals();
+    });
+    expHdr.append(expTitleGrp, expClose);
+
+    const expBody = el('div', 'modal-body');
+    const previewWrap = el('div', 'export-preview-wrap');
+    this.exportPreviewCanvas = el('canvas', 'export-preview-canvas');
+    this.exportPreviewCanvas.width = 640;
+    this.exportPreviewCanvas.height = 360;
+    previewWrap.appendChild(this.exportPreviewCanvas);
+
+    const formGrid = el('div', 'form-grid-2');
+    const titleGroup = el('div', 'field-group');
+    const titleLbl = el('label', 'field-label', 'Slide / Clip Title');
+    titleLbl.htmlFor = 'input-export-title';
+    this.exportTitleInput = el('input', 'text-input');
+    this.exportTitleInput.id = 'input-export-title';
+    this.exportTitleInput.value = 'Midtown NYC — 6th Ave Signal Retiming';
+    titleGroup.append(titleLbl, this.exportTitleInput);
+
+    const durGroup = el('div', 'field-group');
+    const durLbl = el('label', 'field-label', 'Clip Duration');
+    durLbl.htmlFor = 'select-export-duration';
+    this.exportDurationSelect = el('select', 'text-input');
+    this.exportDurationSelect.id = 'select-export-duration';
+    for (const [val, txt] of [
+      ['5', '5 seconds'],
+      ['10', '10 seconds (Recommended)'],
+      ['15', '15 seconds'],
+      ['manual', 'Manual stop'],
+    ]) {
+      const o = el('option', undefined, txt);
+      o.value = val;
+      if (val === '10') o.selected = true;
+      this.exportDurationSelect.appendChild(o);
+    }
+    durGroup.append(durLbl, this.exportDurationSelect);
+    formGrid.append(titleGroup, durGroup);
+
+    const hudRow = el('label', 'checkbox-row');
+    this.exportHudCheck = el('input');
+    this.exportHudCheck.type = 'checkbox';
+    this.exportHudCheck.checked = true;
+    hudRow.append(this.exportHudCheck, document.createTextNode('Bake executive lower-third HUD (Scenario, Clock, Speed & Halted KPIs, Legend)'));
+
+    const cropRow = el('label', 'checkbox-row');
+    this.exportCropCheck = el('input');
+    this.exportCropCheck.type = 'checkbox';
+    this.exportCropCheck.checked = true;
+    cropRow.append(this.exportCropCheck, document.createTextNode('16:9 widescreen framing (PowerPoint / Keynote / Slides ready)'));
+
+    expBody.append(previewWrap, formGrid, hudRow, cropRow);
+
+    const expFooter = el('div', 'modal-footer');
+    this.exportStatus = el('span', 'mono', 'Ready');
+    this.exportStatus.style.fontSize = '11px';
+    this.exportStatus.style.color = 'var(--text-secondary)';
+    const expActions = el('div');
+    expActions.style.display = 'flex';
+    expActions.style.gap = '8px';
+
+    const pngBtn = el('button', 'btn btn-outline', 'PNG Snapshot');
+    pngBtn.id = 'btn-export-png';
+    pngBtn.type = 'button';
+    pngBtn.addEventListener('click', () => {
+      this.cb.onExportPng({
+        title: this.exportTitleInput.value.trim() || 'SUMO Lens',
+        includeHud: this.exportHudCheck.checked,
+        fitMode: this.exportCropCheck.checked ? 'crop-16-9' : 'native',
+      });
+    });
+
+    this.exportRecordBtn = el('button', 'btn btn-primary', 'Record Clip');
+    this.exportRecordBtn.id = 'btn-export-record';
+    this.exportRecordBtn.type = 'button';
+    this.exportRecordBtn.disabled = !initialCodec;
+    this.exportRecordBtn.addEventListener('click', () => {
+      const rawDur = this.exportDurationSelect.value;
+      const cap: VideoDurationCap = rawDur === 'manual' ? null : (Number(rawDur) as 5 | 10 | 15);
+      this.cb.onStartRecording({
+        title: this.exportTitleInput.value.trim() || 'SUMO Lens',
+        includeHud: this.exportHudCheck.checked,
+        fitMode: this.exportCropCheck.checked ? 'crop-16-9' : 'native',
+        durationCap: cap,
+      });
+    });
+
+    this.exportStopBtn = el('button', 'btn btn-primary', 'Stop & Save');
+    this.exportStopBtn.type = 'button';
+    this.exportStopBtn.hidden = true;
+    this.exportStopBtn.addEventListener('click', () => this.cb.onStopRecording());
+
+    this.exportCancelBtn = el('button', 'btn btn-danger', 'Cancel');
+    this.exportCancelBtn.type = 'button';
+    this.exportCancelBtn.hidden = true;
+    this.exportCancelBtn.addEventListener('click', () => this.cb.onCancelRecording());
+
+    expActions.append(pngBtn, this.exportRecordBtn, this.exportStopBtn, this.exportCancelBtn);
+    expFooter.append(this.exportStatus, expActions);
+    expCard.append(expHdr, expBody, expFooter);
+    this.exportModal.appendChild(expCard);
+
+    // Full-window drag overlay
+    this.windowDropOverlay = el('div', 'window-drop-overlay');
+    this.windowDropOverlay.hidden = true;
+    this.windowDropOverlay.appendChild(el('div', 'window-drop-label', 'Drop .sumoviz or .net.xml + .fcd.xml to load locally'));
+
+    // WebGL Context Loss Fallback
+    this.webglFallback = el('div', 'webgl-fallback');
+    this.webglFallback.hidden = true;
+    const reloadBtn = el('button', 'btn btn-primary', 'Reload 3D View');
+    reloadBtn.type = 'button';
+    reloadBtn.addEventListener('click', () => this.cb.onReloadContext());
+    this.webglFallback.append(
+      el('h2', 'modal-title', 'WebGL rendering context interrupted'),
+      el('p', 'dropzone-hint', 'Your browser reclaimed the GPU context. Reload to resume 3D playback.'),
+      reloadBtn
+    );
+
+    this.root.append(
+      viewport,
+      hudTopLeft,
+      hudTopRight,
+      this.noticeBanner,
+      this.legendStrip,
+      this.attributionPill,
+      hudBottom,
+      this.inspectorDrawer,
+      this.loadModal,
+      this.exportModal,
+      this.windowDropOverlay,
+      this.webglFallback,
+      this.liveRegion
+    );
+
+    this.syncThemeLegend('paper');
+  }
+
+  private describeCodec(mime: string | null): string {
+    if (!mime) return 'PNG Only (No MediaRecorder)';
+    if (mime.includes('mp4')) return 'MP4 (H.264 Ready)';
+    if (mime.includes('vp9')) return 'WebM (VP9)';
+    return 'WebM Video';
+  }
+
+  private syncAdapterFields(): void {
+    const p = this.providerSelect.value as BasemapProvider;
+    this.apiKeyGroup.style.display = p === 'mapbox-byo' ? 'flex' : 'none';
+    this.customUrlGroup.style.display = p === 'custom-byo' ? 'flex' : 'none';
+  }
+
+  private syncThemeLegend(theme: ThemeId): void {
+    const stops = getSpeedRampHex(theme);
+    this.legendSpeedBar.style.background = `linear-gradient(90deg, ${stops[0]} 0%, ${stops[1]} 40%, ${stops[2]} 75%, ${stops[3]} 100%)`;
+
+    while (this.legendTypeRow.firstChild) this.legendTypeRow.removeChild(this.legendTypeRow.firstChild);
+    const items: [string, string][] =
+      theme === 'slate'
+        ? [
+            ['#60A5FA', 'Car'],
+            ['#FBBF24', 'Bus'],
+            ['#CBD5E1', 'Truck'],
+            ['#2DD4BF', 'Bike'],
+          ]
+        : [
+            ['#1E5C8A', 'Car'],
+            ['#B45309', 'Bus'],
+            ['#374151', 'Truck'],
+            ['#0F766E', 'Bike'],
+          ];
+    for (const [hex, name] of items) {
+      const span = el('span', 'class-dot-item');
+      const sw = el('span', 'swatch');
+      sw.style.background = hex;
+      span.append(sw, document.createTextNode(name));
+      this.legendTypeRow.appendChild(span);
+    }
+  }
+
+  setTheme(theme: ThemeId): void {
+    this.currentTheme = theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    this.themeSelect.value = theme;
+    this.syncThemeLegend(theme);
+  }
+
+  setColorMode(mode: ColorMode): void {
+    this.btnColorSpeed.setAttribute('aria-pressed', mode === 'speed' ? 'true' : 'false');
+    this.btnColorType.setAttribute('aria-pressed', mode === 'type' ? 'true' : 'false');
+    this.legendSpeedRow.style.display = mode === 'speed' ? 'inline-flex' : 'none';
+    this.legendTypeRow.style.display = mode === 'type' ? 'inline-flex' : 'none';
+  }
+
+  setCameraPresetActive(preset: CameraPreset): void {
+    for (const [k, btn] of this.presetBtns) {
+      btn.setAttribute('aria-pressed', k === preset ? 'true' : 'false');
+    }
+  }
+
+  setPlaying(playing: boolean): void {
+    this.isPlaying = playing;
+    this.playBtn.setAttribute('aria-label', playing ? 'Pause simulation' : 'Play simulation');
+    while (this.playBtn.firstChild) this.playBtn.removeChild(this.playBtn.firstChild);
+    this.playBtn.appendChild(
+      playing ? makeSvg(15, ['M7 5h3v14H7z', 'M14 5h3v14h-3z']) : makeSvg(15, ['M7 4l12 8-12 8V4z'])
+    );
+  }
+
+  getIsPlaying(): boolean {
+    return this.isPlaying;
+  }
+
+  setSpeedSelect(rate: number): void {
+    this.speedSelect.value = String(rate);
+  }
+
+  setScenarioMeta(
+    name: string,
+    subtitle: string,
+    hasPair: boolean,
+    variant: 'baseline' | 'intervention',
+    delta?: ScenarioDelta,
+    seedCount = 1
+  ): void {
+    this.scenarioNameEl.textContent = name;
+    this.scenarioSubEl.textContent = subtitle;
+    this.exportTitleInput.value = name;
+    this.variantGroup.style.display = hasPair ? 'inline-flex' : 'none';
+    this.btnBaseline.setAttribute('aria-pressed', variant === 'baseline' ? 'true' : 'false');
+    this.btnIntervention.setAttribute('aria-pressed', variant === 'intervention' ? 'true' : 'false');
+
+    if (hasPair && delta) {
+      this.deltaPill.hidden = false;
+      while (this.deltaPill.firstChild) this.deltaPill.removeChild(this.deltaPill.firstChild);
+      const smsSign = delta.smsDeltaPct >= 0 ? '+' : '';
+      const haltSign = delta.haltedDeltaPct >= 0 ? '+' : '';
+      const polarityClass =
+        delta.smsDeltaPct >= 5
+          ? 'delta-good'
+          : delta.smsDeltaPct <= -5
+            ? 'delta-bad'
+            : 'delta-neutral';
+      const badge = el(
+        'span',
+        `${polarityClass} mono`,
+        `${smsSign}${delta.smsDeltaPct.toFixed(0)}% speed · ${haltSign}${delta.haltedDeltaPct.toFixed(0)}% halted`
+      );
+      const seedChip = el(
+        'span',
+        'seed-chip mono',
+        seedCount <= 1 ? '1 seed · no CI' : `${seedCount} seeds`
+      );
+      this.deltaPill.append(el('span', undefined, 'Intervention vs Baseline:'), badge, seedChip);
+    } else {
+      this.deltaPill.hidden = true;
+    }
+  }
+
+  setTimelineBounds(startSec: number, endSec: number): void {
+    this.scrubber.min = String(startSec);
+    this.scrubber.max = String(Math.max(startSec + 0.1, endSec));
+    this.scrubberStart.textContent = this.formatShortClock(startSec);
+    this.scrubberEnd.textContent = this.formatShortClock(endSec);
+  }
+
+  setClock(sec: number): void {
+    this.scrubber.value = String(sec);
+    const mins = Math.floor(Math.max(0, sec) / 60);
+    const rem = Math.max(0, sec) - mins * 60;
+    this.clockEl.textContent = `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+  }
+
+  private formatShortClock(sec: number): string {
+    const s = Math.max(0, Math.round(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  updateInspector(state: InspectorState): void {
+    const { kpis } = state;
+    if (kpis.seedCount <= 1) {
+      this.provenanceBadge.textContent = 'Single-seed run (no confidence interval)';
+      this.provenanceBadge.classList.remove('multi-seed');
+    } else {
+      this.provenanceBadge.textContent = `Aggregated across ${kpis.seedCount} simulation seeds`;
+      this.provenanceBadge.classList.add('multi-seed');
+    }
+
+    this.kpiSmsVal.textContent = `${kpis.spaceMeanSpeedKmh.toFixed(1)} km/h`;
+    this.kpiSmsSub.textContent = `P50 ${kpis.p50SpeedKmh.toFixed(1)} · P90 ${kpis.p90SpeedKmh.toFixed(1)}`;
+    this.kpiHaltedVal.textContent = `${kpis.haltedSharePct.toFixed(1)}%`;
+    this.kpiHaltedSub.textContent = `${kpis.haltedCountAvg.toFixed(1)} avg · ${state.liveHaltedVehicles} now`;
+    this.kpiDelayVal.textContent = `${kpis.meanDelaySec.toFixed(1)} s`;
+    this.kpiBtiSub.textContent = `BTI ${(kpis.bufferTimeIndex * 100).toFixed(0)}% · warmup ${kpis.warmupSec}s`;
+    this.kpiPeakVal.textContent = String(kpis.peakActiveVehicles);
+    this.kpiUniqueSub.textContent = `${kpis.uniqueVehicles} unique · ${state.liveActiveVehicles} now`;
+
+    this.diagCoord.textContent = state.coordMode === 'wgs84' ? 'WGS84 (Geo 3D)' : 'Local XY (Blueprint)';
+    this.diagLod.textContent = `${state.lod === '3d' ? 'Low-Poly 3D' : 'Dots'} (z${state.zoom.toFixed(1)})`;
+    this.diagFrameMs.textContent = state.p95FrameMs > 0 ? `${state.p95FrameMs.toFixed(1)} ms` : '—';
+    this.diagTeleports.textContent = `${kpis.teleportJumps}${state.subsampled ? ' (subsampled)' : ''}`;
+
+    if (state.baselineKpis && state.interventionKpis && state.delta) {
+      this.compareSection.style.display = 'block';
+      while (this.compareBody.firstChild) this.compareBody.removeChild(this.compareBody.firstChild);
+      const rows: [string, string, string, string][] = [
+        [
+          'SMS (km/h)',
+          state.baselineKpis.spaceMeanSpeedKmh.toFixed(1),
+          state.interventionKpis.spaceMeanSpeedKmh.toFixed(1),
+          `${state.delta.smsDeltaPct >= 0 ? '+' : ''}${state.delta.smsDeltaPct.toFixed(0)}%`,
+        ],
+        [
+          'Halted (%)',
+          state.baselineKpis.haltedSharePct.toFixed(1),
+          state.interventionKpis.haltedSharePct.toFixed(1),
+          `${state.delta.haltedDeltaPct >= 0 ? '+' : ''}${state.delta.haltedDeltaPct.toFixed(0)}%`,
+        ],
+        [
+          'Delay (s)',
+          state.baselineKpis.meanDelaySec.toFixed(1),
+          state.interventionKpis.meanDelaySec.toFixed(1),
+          `${state.delta.delayDeltaPct >= 0 ? '+' : ''}${state.delta.delayDeltaPct.toFixed(0)}%`,
+        ],
+      ];
+      for (const vals of rows) {
+        const tr = el('tr');
+        for (const v of vals) tr.appendChild(el('td', undefined, v));
+        this.compareBody.appendChild(tr);
+      }
+    } else {
+      this.compareSection.style.display = 'none';
+    }
+  }
+
+  getExportOptions(): {
+    title: string;
+    includeHud: boolean;
+    fitMode: 'crop-16-9' | 'native';
+  } {
+    return {
+      title: this.exportTitleInput.value.trim() || 'SUMO Lens',
+      includeHud: this.exportHudCheck.checked,
+      fitMode: this.exportCropCheck.checked ? 'crop-16-9' : 'native',
+    };
+  }
+
+  isExportModalOpen(): boolean {
+    return this.isExportOpen;
+  }
+
+  isAnyModalOpen(): boolean {
+    return this.isLoadOpen || this.isExportOpen;
+  }
+
+  getTheme(): ThemeId {
+    return this.currentTheme;
+  }
+
+  toggleInspector(force?: boolean): void {
+    this.isInspectorOpen = force ?? !this.isInspectorOpen;
+    this.inspectorDrawer.hidden = !this.isInspectorOpen;
+    this.inspectorBtn.setAttribute('aria-expanded', this.isInspectorOpen ? 'true' : 'false');
+  }
+
+  isInspectorDrawerOpen(): boolean {
+    return this.isInspectorOpen;
+  }
+
+  openLoadModal(tab: 'files' | 'heavy' | 'basemap' = 'files'): void {
+    if (!this.isAnyModalOpen()) {
+      this.lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    this.exportModal.hidden = true;
+    this.isExportOpen = false;
+    this.loadModal.hidden = false;
+    this.isLoadOpen = true;
+    this.switchLoadTab(tab);
+    this.loadModal.querySelector<HTMLElement>('button')?.focus();
+  }
+
+  openExportModal(): void {
+    if (!this.isAnyModalOpen()) {
+      this.lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    this.loadModal.hidden = true;
+    this.isLoadOpen = false;
+    this.exportModal.hidden = false;
+    this.isExportOpen = true;
+    this.exportModal.querySelector<HTMLElement>('button')?.focus();
+  }
+
+  closeModals(): void {
+    if (this.isRecording) return;
+    const wasOpen = this.isAnyModalOpen();
+    this.loadModal.hidden = true;
+    this.exportModal.hidden = true;
+    this.isLoadOpen = false;
+    this.isExportOpen = false;
+    if (wasOpen && this.lastFocusedEl) {
+      this.lastFocusedEl.focus();
+      this.lastFocusedEl = null;
+    }
+  }
+
+  switchLoadTab(tabId: string): void {
+    for (const [id, btn] of this.loadTabBtns) {
+      btn.setAttribute('aria-selected', id === tabId ? 'true' : 'false');
+    }
+    for (const [id, panel] of this.loadTabPanels) {
+      panel.style.display = id === tabId ? 'flex' : 'none';
+    }
+  }
+
+  setBasemapForm(cfg: BasemapConfig): void {
+    this.providerSelect.value = cfg.provider;
+    this.apiKeyInput.value = cfg.apiKey ?? '';
+    this.customUrlInput.value = cfg.customStyleUrl ?? '';
+    this.rememberCheck.checked = cfg.rememberOnDevice === true;
+    this.syncAdapterFields();
+  }
+
+  setLoadProgress(active: boolean, pct = 0, stage = ''): void {
+    this.progressBox.hidden = !active;
+    if (active) {
+      this.progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      this.progressText.textContent = stage;
+    }
+  }
+
+  setLoadError(message: string | null, showHeavyLink = false): void {
+    this.loadErrorBox.hidden = !message;
+    this.loadErrorMsg.textContent = message ?? '';
+    this.loadErrorColabBtn.hidden = !showHeavyLink;
+  }
+
+  setRecordingState(recording: boolean, statusText: string): void {
+    this.isRecording = recording;
+    this.exportRecordBtn.hidden = recording;
+    this.exportRecordBtn.disabled = recording || !this.supportedMime;
+    this.exportStopBtn.hidden = !recording;
+    this.exportCancelBtn.hidden = !recording;
+    this.exportStatus.textContent = statusText;
+    this.announce(statusText);
+  }
+
+  setWindowDropVisible(visible: boolean): void {
+    this.windowDropOverlay.hidden = !visible;
+  }
+
+  setWebglLost(lost: boolean): void {
+    this.webglFallback.hidden = !lost;
+  }
+
+  showNotice(message: string, timeoutMs = 4500): void {
+    this.noticeText.textContent = message;
+    this.noticeBanner.hidden = false;
+    this.announce(message);
+    if (this.noticeTimer !== null) window.clearTimeout(this.noticeTimer);
+    if (timeoutMs > 0) {
+      this.noticeTimer = window.setTimeout(() => {
+        this.noticeBanner.hidden = true;
+      }, timeoutMs);
+    }
+  }
+
+  private announce(msg: string): void {
+    this.liveRegion.textContent = '';
+    window.setTimeout(() => {
+      this.liveRegion.textContent = msg;
+    }, 20);
+  }
+}

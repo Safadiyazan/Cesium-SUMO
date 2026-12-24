@@ -1,0 +1,132 @@
+export type CoordMode = 'wgs84' | 'local_xy';
+export type ThemeId = 'paper' | 'slate' | 'blueprint';
+export type ColorMode = 'speed' | 'type';
+export type VehicleTypeCode = 0 | 1 | 2 | 3; // 0: car, 1: bus, 2: truck, 3: bike
+export type CameraPreset = 'hero' | 'street' | 'plan' | 'orbit';
+export type BasemapProvider = 'osm-free' | 'mapbox-byo' | 'custom-byo';
+
+export const VEHICLE_TYPE_NAMES: readonly string[] = ['car', 'bus', 'truck', 'bike'] as const;
+
+export interface NetworkLane {
+  id: string;
+  /** Interleaved local meter offsets: [dx0, dy0, dx1, dy1, ...] */
+  pts: number[];
+  width?: number;
+  speedLimit?: number;
+}
+
+export interface ScenarioKpis {
+  spaceMeanSpeedMps: number;
+  spaceMeanSpeedKmh: number;
+  p50SpeedKmh: number;
+  p90SpeedKmh: number;
+  meanDelaySec: number;
+  bufferTimeIndex: number;
+  haltedCountAvg: number;
+  haltedSharePct: number;
+  peakActiveVehicles: number;
+  uniqueVehicles: number;
+  totalSteps: number;
+  warmupSec: number;
+  seedCount: number;
+  teleportJumps: number;
+  freeFlowSpeedMps: number;
+  haltingThresholdMps: number;
+}
+
+export interface ScenarioDelta {
+  smsDeltaPct: number;
+  haltedDeltaPct: number;
+  delayDeltaPct: number;
+  p90SpeedDeltaPct: number;
+  exposureSymmetric: boolean;
+}
+
+export interface SumoVizManifest {
+  schemaVersion: 1;
+  name: string;
+  description?: string;
+  scenarioTag?: string;
+  coordMode: CoordMode;
+  originLon: number;
+  originLat: number;
+  dt: number;
+  duration: number;
+  warmupSec: number;
+  seedCount: number;
+  freeFlowSpeedMps: number;
+  haltingThresholdMps: number;
+  vTypes: string[];
+  kpis?: ScenarioKpis;
+  network?: {
+    lanes: NetworkLane[];
+  };
+}
+
+export interface SumoVizBundle {
+  manifest: SumoVizManifest;
+  frameCount: number;
+  frameTimes: Float32Array;
+  frameOffsets: Uint32Array;
+  vehId: Uint32Array;
+  dxMeters: Float32Array;
+  dyMeters: Float32Array;
+  headingU16: Uint16Array;
+  speedU16: Uint16Array;
+  vType: Uint8Array;
+  kpis: ScenarioKpis;
+  subsampled?: boolean;
+}
+
+export type ParseErrorCode =
+  | 'MALFORMED_XML'
+  | 'XXE_FORBIDDEN'
+  | 'OVER_BUDGET_USE_COLAB'
+  | 'BAD_MAGIC'
+  | 'UNSUPPORTED_SCHEMA'
+  | 'DECOMPRESSION_BOMB'
+  | 'INVALID_DATA';
+
+export interface StructuredParseError {
+  code: ParseErrorCode;
+  message: string;
+  bytes?: number;
+  records?: number;
+}
+
+export class SumoLensError extends Error {
+  readonly code: ParseErrorCode;
+  readonly bytes?: number;
+  readonly records?: number;
+
+  constructor(err: StructuredParseError) {
+    super(err.message);
+    this.name = 'SumoLensError';
+    this.code = err.code;
+    this.bytes = err.bytes;
+    this.records = err.records;
+  }
+
+  toStructured(): StructuredParseError {
+    return {
+      code: this.code,
+      message: this.message,
+      ...(this.bytes !== undefined ? { bytes: this.bytes } : {}),
+      ...(this.records !== undefined ? { records: this.records } : {}),
+    };
+  }
+}
+
+export interface ScenarioPair {
+  id: string;
+  label: string;
+  subtitle: string;
+  defaultTheme: ThemeId;
+  baseline: SumoVizBundle;
+  intervention?: SumoVizBundle;
+  cameraHint?: {
+    zoom: number;
+    pitch: number;
+    bearing: number;
+  };
+}
