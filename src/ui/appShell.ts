@@ -16,7 +16,6 @@ import {
 } from '../core/osmWizard';
 import { getSpeedRampHex } from '../render/palettes';
 import type { BasemapConfig } from '../render/basemapAdapter';
-import type { VideoDurationCap } from '../export/exporter';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -53,6 +52,7 @@ export interface WizardDraft {
   name: string;
   sizeM: number;
   durationSec: number;
+  stepLengthSec: number;
   demand: DemandPreset;
   vehicles: WizardVehicleClass[];
   abCompare: boolean;
@@ -67,6 +67,7 @@ export interface AppShellCallbacks {
   onSpeedChange: (rate: number) => void;
   onColorModeChange: (mode: ColorMode) => void;
   onCameraPreset: (preset: CameraPreset) => void;
+  onResetCamera: () => void;
   onHaltingThresholdChange: (mps: number) => void;
   onLoadDemo: (demoId: 'nyc-corridor' | 'blueprint-grid') => void;
   onLoadRealSample: () => void;
@@ -78,6 +79,7 @@ export interface AppShellCallbacks {
   onWizardDownloadRecipe: () => void;
   onWizardOpenColab: () => void;
   onFilesSelected: (files: File[]) => void;
+  onFileSlotSelected: (slot: 'A' | 'B', files: File[]) => void;
   onCancelLoad: () => void;
   onSaveBasemapConfig: (cfg: BasemapConfig) => void;
   onClearByoKey: () => void;
@@ -86,7 +88,8 @@ export interface AppShellCallbacks {
     title: string;
     includeHud: boolean;
     fitMode: 'crop-16-9' | 'native';
-    durationCap: VideoDurationCap;
+    startSec: number;
+    endSec: number;
   }) => void;
   onStopRecording: () => void;
   onCancelRecording: () => void;
@@ -127,7 +130,7 @@ export class AppShell {
   private readonly btnIntervention: HTMLButtonElement;
   private readonly deltaPill: HTMLDivElement;
 
-  private readonly themeSelect: HTMLSelectElement;
+  private readonly themeBtns: Map<ThemeId, HTMLButtonElement> = new Map();
   private readonly playBtn: HTMLButtonElement;
   private readonly scrubber: HTMLInputElement;
   private readonly scrubberStart: HTMLSpanElement;
@@ -144,8 +147,9 @@ export class AppShell {
   private readonly legendTypeRow: HTMLDivElement;
   private readonly attributionPill: HTMLDivElement;
 
+  private readonly liveKpiStrip: HTMLButtonElement;
+  private readonly liveKpiText: HTMLSpanElement;
   private readonly inspectorDrawer: HTMLElement;
-  private readonly inspectorBtn: HTMLButtonElement;
   private readonly provenanceBadge: HTMLDivElement;
   private readonly kpiSmsVal: HTMLDivElement;
   private readonly kpiSmsSub: HTMLDivElement;
@@ -157,6 +161,8 @@ export class AppShell {
   private readonly kpiUniqueSub: HTMLDivElement;
   private readonly haltingSelect: HTMLSelectElement;
   private readonly compareSection: HTMLDivElement;
+  private readonly compareColA: HTMLTableCellElement;
+  private readonly compareColB: HTMLTableCellElement;
   private readonly compareBody: HTMLTableSectionElement;
   private readonly diagCoord: HTMLSpanElement;
   private readonly diagLod: HTMLSpanElement;
@@ -173,6 +179,8 @@ export class AppShell {
   private readonly loadErrorMsg: HTMLDivElement;
   private readonly loadErrorColabBtn: HTMLButtonElement;
   private readonly fileInput: HTMLInputElement;
+  private readonly slotASub: HTMLSpanElement;
+  private readonly slotBSub: HTMLSpanElement;
   private readonly providerSelect: HTMLSelectElement;
   private readonly apiKeyGroup: HTMLDivElement;
   private readonly apiKeyInput: HTMLInputElement;
@@ -184,7 +192,8 @@ export class AppShell {
   private readonly exportTitleInput: HTMLInputElement;
   private readonly exportHudCheck: HTMLInputElement;
   private readonly exportCropCheck: HTMLInputElement;
-  private readonly exportDurationSelect: HTMLSelectElement;
+  private readonly exportStartInput: HTMLInputElement;
+  private readonly exportEndInput: HTMLInputElement;
   private readonly exportCodecLabel: HTMLSpanElement;
   private readonly exportRecordBtn: HTMLButtonElement;
   private readonly exportStopBtn: HTMLButtonElement;
@@ -203,12 +212,16 @@ export class AppShell {
   private readonly wizardAreaBadge: HTMLSpanElement;
   private readonly wizardNameInput: HTMLInputElement;
   private readonly wizardDurationSelect: HTMLSelectElement;
+  private readonly wizardStepSelect: HTMLSelectElement;
   private readonly wizardDemandSelect: HTMLSelectElement;
   private readonly wizardVehicleChecks: Map<WizardVehicleClass, HTMLInputElement> = new Map();
   private readonly wizardAbCheck: HTMLInputElement;
   private readonly wizardCliPreview: HTMLDivElement;
 
   private currentTheme: ThemeId = 'paper';
+  private simBounds: { start: number; end: number } = { start: 0, end: 180 };
+  private labelA = 'Setup A';
+  private labelB = 'Setup B';
   private supportedMime: string | null = null;
   private isExportOpen = false;
   private isRecording = false;
@@ -234,30 +247,30 @@ export class AppShell {
     this.mapContainer.setAttribute('aria-label', '3D SUMO traffic simulation canvas');
     viewport.appendChild(this.mapContainer);
 
-    // Top-Left brand + active scenario + A/B toggle
+    // Top-Left brand + active scenario + dynamic Setup A / Setup B toggle
     const hudTopLeft = el('div', 'hud-top-left');
     const brandBar = el('div', 'brand-bar float-surface');
     const brandMark = el('div', 'brand-mark');
-    const logo = el('div', 'brand-logo');
-    logo.appendChild(makeSvg(15, ['M4 17L9 7l5 10', 'M13 13l3-6 4 10'], 2.2));
+    const logo = el('div', 'brand-logo', '👓');
+    logo.setAttribute('aria-hidden', 'true');
     const h1 = el('h1', 'brand-title', 'SUMO Lens');
     brandMark.append(logo, h1);
 
     const scenarioMeta = el('div', 'scenario-meta');
-    this.scenarioNameEl = el('span', 'scenario-name', 'Midtown NYC — 6th Ave Corridor');
-    this.scenarioSubEl = el('span', 'scenario-sub', 'Illustrative demo · Local-only');
+    this.scenarioNameEl = el('span', 'scenario-name', 'Midtown NYC');
+    this.scenarioSubEl = el('span', 'scenario-sub', 'Loading real OSM run…');
     scenarioMeta.append(this.scenarioNameEl, this.scenarioSubEl);
 
     this.variantGroup = el('div', 'segmented');
     this.variantGroup.setAttribute('role', 'group');
     this.variantGroup.setAttribute('aria-label', 'Scenario comparison switch');
-    this.btnBaseline = el('button', 'segmented-btn', 'Baseline');
+    this.btnBaseline = el('button', 'segmented-btn', 'Setup A');
     this.btnBaseline.id = 'btn-variant-baseline';
     this.btnBaseline.type = 'button';
     this.btnBaseline.setAttribute('aria-pressed', 'true');
     this.btnBaseline.addEventListener('click', () => this.cb.onSelectVariant('baseline'));
 
-    this.btnIntervention = el('button', 'segmented-btn', 'Intervention');
+    this.btnIntervention = el('button', 'segmented-btn', 'Setup B');
     this.btnIntervention.id = 'btn-variant-intervention';
     this.btnIntervention.type = 'button';
     this.btnIntervention.setAttribute('aria-pressed', 'false');
@@ -265,57 +278,51 @@ export class AppShell {
     this.variantGroup.append(this.btnBaseline, this.btnIntervention);
 
     brandBar.append(brandMark, scenarioMeta, this.variantGroup);
-    this.deltaPill = el('div', 'delta-pill float-surface');
-    this.deltaPill.hidden = true;
-    hudTopLeft.append(brandBar, this.deltaPill);
 
-    // Top-Right minimalist action bar (Colab nested strictly inside Load Data!)
+    // Compact live KPI pill (click to open details drawer)
+    this.liveKpiStrip = el('button', 'live-kpi-strip float-surface');
+    this.liveKpiStrip.id = 'btn-live-kpi';
+    this.liveKpiStrip.type = 'button';
+    this.liveKpiStrip.setAttribute('aria-expanded', 'false');
+    this.liveKpiStrip.title = 'Open KPI details (I)';
+    this.liveKpiStrip.addEventListener('click', () => this.toggleInspector());
+    this.liveKpiText = el('span', 'mono', 'SMS — · Halted — · Delay —');
+    this.deltaPill = el('div');
+    this.deltaPill.style.display = 'inline-flex';
+    this.deltaPill.style.alignItems = 'center';
+    this.deltaPill.style.gap = '6px';
+    this.deltaPill.hidden = true;
+    this.liveKpiStrip.append(this.liveKpiText, this.deltaPill);
+
+    hudTopLeft.append(brandBar, this.liveKpiStrip);
+
+    // Top-Right Google-style Tools Pill (3 clean actions)
     const hudTopRight = el('div', 'hud-top-right');
     const actionBar = el('div', 'action-bar float-surface');
 
-    this.themeSelect = el('select', 'select-compact');
-    this.themeSelect.id = 'select-theme';
-    this.themeSelect.setAttribute('aria-label', 'Map theme');
-    for (const [val, label] of [
-      ['paper', 'Paper 3D'],
-      ['slate', 'Slate 3D'],
-      ['blueprint', 'Blueprint 3D'],
-    ]) {
-      const opt = el('option', undefined, label);
-      opt.value = val;
-      this.themeSelect.appendChild(opt);
-    }
-    this.themeSelect.addEventListener('change', () => {
-      this.cb.onThemeChange(this.themeSelect.value as ThemeId);
-    });
-
-    const loadBtn = el('button', 'btn btn-outline', 'Load Data');
+    const loadBtn = el('button', 'btn btn-outline', 'Load');
     loadBtn.id = 'btn-load-data';
     loadBtn.type = 'button';
+    loadBtn.title = 'Load or compare SUMO runs (L)';
     loadBtn.prepend(makeSvg(14, ['M12 3v12', 'm7 10 5 5 5-5', 'M5 21h14']));
     loadBtn.addEventListener('click', () => this.openLoadModal('files'));
 
     this.wizardBtn = el('button', 'btn btn-outline', 'OSM Wizard');
     this.wizardBtn.id = 'btn-osm-wizard';
     this.wizardBtn.type = 'button';
+    this.wizardBtn.title = 'Select area on OSM (W)';
     this.wizardBtn.setAttribute('aria-expanded', 'false');
     this.wizardBtn.prepend(makeSvg(14, ['M3 7l6-3 6 3 6-3v13l-6 3-6-3-6 3V7z', 'M9 4v13', 'M15 7v13']));
     this.wizardBtn.addEventListener('click', () => this.toggleWizard());
 
-    this.inspectorBtn = el('button', 'btn btn-outline', 'Inspector');
-    this.inspectorBtn.id = 'btn-inspector';
-    this.inspectorBtn.type = 'button';
-    this.inspectorBtn.setAttribute('aria-expanded', 'false');
-    this.inspectorBtn.prepend(makeSvg(14, ['M4 20h16', 'M7 16v-5', 'M12 16V7', 'M17 16v-3']));
-    this.inspectorBtn.addEventListener('click', () => this.toggleInspector());
-
-    const exportBtn = el('button', 'btn btn-primary', 'Export Clip');
+    const exportBtn = el('button', 'btn btn-primary', 'Export');
     exportBtn.id = 'btn-export-clip';
     exportBtn.type = 'button';
+    exportBtn.title = 'Export video clip or PNG (E)';
     exportBtn.prepend(makeSvg(14, ['M15 10l4.5-2.5v9L15 14', 'M4 6h11v12H4z']));
     exportBtn.addEventListener('click', () => this.openExportModal());
 
-    actionBar.append(this.themeSelect, loadBtn, this.wizardBtn, this.inspectorBtn, exportBtn);
+    actionBar.append(loadBtn, this.wizardBtn, exportBtn);
     hudTopRight.appendChild(actionBar);
 
     // Status Notice Banner
@@ -348,18 +355,17 @@ export class AppShell {
 
     // Compact Attribution Pill
     this.attributionPill = el('div', 'attribution-pill float-surface');
-    this.attributionPill.append(document.createTextNode('Tiles: '));
     const ofmLink = el('a', undefined, 'OpenFreeMap');
     ofmLink.href = 'https://openfreemap.org';
     ofmLink.target = '_blank';
     ofmLink.rel = 'noopener noreferrer';
-    const osmLink = el('a', undefined, 'OpenStreetMap');
+    const osmLink = el('a', undefined, '© OSM');
     osmLink.href = 'https://www.openstreetmap.org/copyright';
     osmLink.target = '_blank';
     osmLink.rel = 'noopener noreferrer';
-    this.attributionPill.append(ofmLink, document.createTextNode(' · © '), osmLink);
+    this.attributionPill.append(ofmLink, document.createTextNode(' · '), osmLink);
 
-    // Bottom Scrubber Capsule
+    // Bottom Playback Scrubber Capsule
     const hudBottom = el('div', 'hud-bottom float-surface');
     const stepBackBtn = el('button', 'btn btn-icon');
     stepBackBtn.type = 'button';
@@ -392,7 +398,7 @@ export class AppShell {
     this.scrubber.addEventListener('input', () => this.cb.onScrub(Number(this.scrubber.value)));
     const scrubMeta = el('div', 'scrubber-meta mono');
     this.scrubberStart = el('span', undefined, '00:00');
-    this.scrubberEnd = el('span', undefined, '02:00');
+    this.scrubberEnd = el('span', undefined, '03:00');
     scrubMeta.append(this.scrubberStart, this.scrubberEnd);
     scrubberWrap.append(this.scrubber, scrubMeta);
 
@@ -422,24 +428,6 @@ export class AppShell {
     this.btnColorType.addEventListener('click', () => this.cb.onColorModeChange('type'));
     colorGroup.append(this.btnColorSpeed, this.btnColorType);
 
-    const camGroup = el('div', 'segmented');
-    camGroup.setAttribute('role', 'group');
-    camGroup.setAttribute('aria-label', 'Camera angle presets');
-    for (const [preset, label] of [
-      ['hero', '3D'],
-      ['street', 'Street'],
-      ['plan', 'Plan'],
-      ['orbit', 'Orbit'],
-    ] as [CameraPreset, string][]) {
-      const b = el('button', 'segmented-btn', label);
-      b.id = `btn-cam-${preset}`;
-      b.type = 'button';
-      b.setAttribute('aria-pressed', preset === 'hero' ? 'true' : 'false');
-      b.addEventListener('click', () => this.cb.onCameraPreset(preset));
-      this.presetBtns.set(preset, b);
-      camGroup.appendChild(b);
-    }
-
     hudBottom.append(
       stepBackBtn,
       this.playBtn,
@@ -448,26 +436,78 @@ export class AppShell {
       this.clockEl,
       this.speedSelect,
       el('div', 'divider-v'),
-      colorGroup,
-      camGroup
+      colorGroup
     );
 
-    // Collapsible Right Inspector Drawer (closed by default for clean demos/clips)
+    // Google Earth-style Bottom-Right View & Camera Widget Stack
+    const geControls = el('div', 'ge-controls');
+    const stylePill = el('div', 'ge-pill float-surface');
+    stylePill.setAttribute('role', 'group');
+    stylePill.setAttribute('aria-label', 'Map style');
+    for (const [id, title, paths] of [
+      ['paper', 'Paper 3D (light)', ['M12 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M12 1v2M12 17v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4']],
+      ['slate', 'Slate 3D (dark)', ['M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z']],
+      ['blueprint', 'Blueprint 3D (offline)', ['M3 3h18v18H3z', 'M3 9h18M3 15h18M9 3v18M15 3v18']],
+    ] as [ThemeId, string, string[]][]) {
+      const b = el('button', 'ge-btn');
+      b.id = `btn-theme-${id}`;
+      b.type = 'button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.setAttribute('aria-pressed', id === 'paper' ? 'true' : 'false');
+      b.appendChild(makeSvg(15, paths, 1.8));
+      b.addEventListener('click', () => this.cb.onThemeChange(id));
+      this.themeBtns.set(id, b);
+      stylePill.appendChild(b);
+    }
+
+    const camPill = el('div', 'ge-pill float-surface');
+    camPill.setAttribute('role', 'group');
+    camPill.setAttribute('aria-label', 'Camera view');
+    for (const [preset, title, label, paths] of [
+      ['hero', '3D perspective', '3D', null],
+      ['plan', 'Top-down 2D plan', '2D', null],
+      ['street', 'Street level', '', ['M4 20l5-16M20 20l-5-16M12 17v3M12 10v3M12 4v2']],
+      ['orbit', 'Auto orbit', '', ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5']],
+    ] as [CameraPreset, string, string, string[] | null][]) {
+      const b = el('button', 'ge-btn', label || undefined);
+      b.id = `btn-cam-${preset}`;
+      b.type = 'button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.setAttribute('aria-pressed', preset === 'hero' ? 'true' : 'false');
+      if (paths) b.appendChild(makeSvg(15, paths, 1.8));
+      b.addEventListener('click', () => this.cb.onCameraPreset(preset));
+      this.presetBtns.set(preset, b);
+      camPill.appendChild(b);
+    }
+    const resetCamBtn = el('button', 'ge-btn');
+    resetCamBtn.id = 'btn-cam-reset';
+    resetCamBtn.type = 'button';
+    resetCamBtn.title = 'Reset view (R)';
+    resetCamBtn.setAttribute('aria-label', 'Reset camera view');
+    resetCamBtn.appendChild(makeSvg(15, ['M12 2a10 10 0 1 0 10 10', 'M12 8v4l3 3', 'M16 4l4-1-1 4'], 1.8));
+    resetCamBtn.addEventListener('click', () => this.cb.onResetCamera());
+    camPill.appendChild(resetCamBtn);
+
+    geControls.append(stylePill, camPill);
+
+    // Collapsible Right KPI Details Drawer (opened by clicking live KPI pill or pressing I)
     this.inspectorDrawer = el('aside', 'inspector-drawer float-surface');
     this.inspectorDrawer.id = 'inspector-drawer';
-    this.inspectorDrawer.setAttribute('aria-label', 'Traffic KPI inspector');
+    this.inspectorDrawer.setAttribute('aria-label', 'KPI details');
     this.inspectorDrawer.hidden = true;
 
     const drawerHeader = el('div', 'drawer-header');
-    drawerHeader.appendChild(el('h2', 'drawer-title', 'Traffic KPIs & Diagnostics'));
+    drawerHeader.appendChild(el('h2', 'drawer-title', 'KPI Details'));
     const drawerClose = el('button', 'btn btn-icon', '×');
     drawerClose.type = 'button';
-    drawerClose.setAttribute('aria-label', 'Close inspector');
+    drawerClose.setAttribute('aria-label', 'Close KPI details');
     drawerClose.addEventListener('click', () => this.toggleInspector(false));
     drawerHeader.appendChild(drawerClose);
 
     const drawerBody = el('div', 'drawer-body');
-    this.provenanceBadge = el('div', 'provenance-badge', 'Single-seed run (no confidence interval)');
+    this.provenanceBadge = el('div', 'provenance-badge', '1 seed · no CI');
 
     const kpiGrid = el('div', 'kpi-grid');
     const makeKpiCell = (label: string) => {
@@ -482,24 +522,24 @@ export class AppShell {
     const sms = makeKpiCell('Space-Mean Speed');
     this.kpiSmsVal = sms.val;
     this.kpiSmsSub = sms.sub;
-    const halted = makeKpiCell('Halted Vehicles');
+    const halted = makeKpiCell('Halted Share');
     this.kpiHaltedVal = halted.val;
     this.kpiHaltedSub = halted.sub;
-    const delay = makeKpiCell('Mean Delay / Veh');
+    const delay = makeKpiCell('Mean Delay');
     this.kpiDelayVal = delay.val;
     this.kpiBtiSub = delay.sub;
-    const peak = makeKpiCell('Peak Active Veh');
+    const peak = makeKpiCell('Peak Active');
     this.kpiPeakVal = peak.val;
     this.kpiUniqueSub = peak.sub;
 
     const haltGroup = el('div', 'field-group');
-    const haltLbl = el('label', 'field-label', 'Halting Threshold Definition');
+    const haltLbl = el('label', 'field-label', 'Halting Threshold');
     haltLbl.htmlFor = 'select-halting';
     this.haltingSelect = el('select', 'select-compact mono');
     this.haltingSelect.id = 'select-halting';
     for (const [val, txt] of [
-      ['0.1', 'SUMO default (< 0.1 m/s)'],
-      ['1.4', 'HCM stopped (< 1.4 m/s)'],
+      ['0.1', 'SUMO (< 0.1 m/s)'],
+      ['1.4', 'HCM (< 1.4 m/s)'],
     ]) {
       const o = el('option', undefined, txt);
       o.value = val;
@@ -511,18 +551,21 @@ export class AppShell {
     haltGroup.append(haltLbl, this.haltingSelect);
 
     this.compareSection = el('div');
-    this.compareSection.appendChild(el('h3', 'section-label', 'Baseline vs. Intervention'));
+    this.compareSection.appendChild(el('h3', 'section-label', 'Setup Comparison'));
     const cmpTable = el('table', 'compare-table mono');
     const thead = el('thead');
     const hRow = el('tr');
-    for (const h of ['Metric', 'Base', 'Intv', 'Δ']) hRow.appendChild(el('th', undefined, h));
+    hRow.appendChild(el('th', undefined, 'Metric'));
+    this.compareColA = el('th', undefined, 'A');
+    this.compareColB = el('th', undefined, 'B');
+    hRow.append(this.compareColA, this.compareColB, el('th', undefined, 'Δ'));
     thead.appendChild(hRow);
     this.compareBody = el('tbody');
     cmpTable.append(thead, this.compareBody);
     this.compareSection.appendChild(cmpTable);
 
     const diagSection = el('div');
-    diagSection.appendChild(el('h3', 'section-label', 'Render & Quality Diagnostics'));
+    diagSection.appendChild(el('h3', 'section-label', 'Diagnostics'));
     const makeDiagRow = (k: string) => {
       const r = el('div', 'diag-row mono');
       r.appendChild(el('span', undefined, k));
@@ -531,10 +574,10 @@ export class AppShell {
       diagSection.appendChild(r);
       return v;
     };
-    this.diagCoord = makeDiagRow('Coord Mode');
-    this.diagLod = makeDiagRow('Vehicle LOD');
-    this.diagFrameMs = makeDiagRow('P95 Frame Time');
-    this.diagTeleports = makeDiagRow('Teleport Jumps');
+    this.diagCoord = makeDiagRow('Coords');
+    this.diagLod = makeDiagRow('LOD');
+    this.diagFrameMs = makeDiagRow('P95 Frame');
+    this.diagTeleports = makeDiagRow('Teleports');
 
     drawerBody.append(this.provenanceBadge, kpiGrid, haltGroup, this.compareSection, diagSection);
     this.inspectorDrawer.append(drawerHeader, drawerBody);
@@ -581,17 +624,17 @@ export class AppShell {
 
     const loadBody = el('div', 'modal-body');
 
-    // Tab 1: Files & Demos
+    // Tab 1: Files & Samples (2 real samples only + Setup A / Setup B slots)
     const tabFiles = el('div');
     tabFiles.style.display = 'flex';
     tabFiles.style.flexDirection = 'column';
-    tabFiles.style.gap = '14px';
+    tabFiles.style.gap = '12px';
 
     const dropzone = el('div', 'dropzone');
     dropzone.append(
-      makeSvg(28, ['M12 16V4', 'm7 9 5-5 5 5', 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'], 1.6),
-      el('p', 'dropzone-title', 'Drop 1–2 .sumoviz bundles or .net.xml + .fcd.xml'),
-      el('p', 'dropzone-hint', 'Drop a pair of .sumoviz files for instant Baseline vs. Intervention comparison. Parsing runs strictly locally — nothing leaves your browser.')
+      makeSvg(24, ['M12 16V4', 'm7 9 5-5 5 5', 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'], 1.7),
+      el('p', 'dropzone-title', 'Drop 1–2 .sumoviz or .net.xml + .fcd.xml'),
+      el('p', 'dropzone-hint', '100% local in browser memory.')
     );
     this.fileInput = el('input');
     this.fileInput.type = 'file';
@@ -604,7 +647,7 @@ export class AppShell {
       }
       this.fileInput.value = '';
     });
-    const browseBtn = el('button', 'btn btn-primary', 'Choose Local Files');
+    const browseBtn = el('button', 'btn btn-primary', 'Browse Files');
     browseBtn.type = 'button';
     browseBtn.addEventListener('click', () => this.fileInput.click());
     dropzone.append(browseBtn, this.fileInput);
@@ -621,6 +664,35 @@ export class AppShell {
         this.cb.onFilesSelected(Array.from(e.dataTransfer.files));
       }
     });
+
+    // Dedicated Setup A / Setup B compare pickers
+    const slotsGrid = el('div', 'compare-slots');
+    const makeSlotCard = (slot: 'A' | 'B', title: string, defaultSub: string) => {
+      const card = el('div', 'slot-card');
+      const sub = el('span', 'slot-card-sub mono', defaultSub);
+      const input = el('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.accept = '.sumoviz,.gz,.xml';
+      input.hidden = true;
+      input.addEventListener('change', () => {
+        if (input.files && input.files.length > 0) {
+          this.cb.onFileSlotSelected(slot, Array.from(input.files));
+        }
+        input.value = '';
+      });
+      const btn = el('button', 'btn btn-outline', slot === 'A' ? 'Load Setup A' : 'Add Setup B');
+      btn.id = `btn-slot-${slot.toLowerCase()}`;
+      btn.type = 'button';
+      btn.addEventListener('click', () => input.click());
+      card.append(el('span', 'slot-card-title', title), sub, btn, input);
+      return { card, sub };
+    };
+    const slotA = makeSlotCard('A', 'Setup A', 'Any .sumoviz or .net + .fcd');
+    const slotB = makeSlotCard('B', 'Setup B (Compare)', 'Optional second setup');
+    this.slotASub = slotA.sub;
+    this.slotBSub = slotB.sub;
+    slotsGrid.append(slotA.card, slotB.card);
 
     this.progressBox = el('div', 'progress-box');
     this.progressBox.hidden = true;
@@ -642,63 +714,39 @@ export class AppShell {
     this.loadErrorBox = el('div', 'error-box');
     this.loadErrorBox.hidden = true;
     this.loadErrorMsg = el('div');
-    this.loadErrorColabBtn = el('button', 'btn btn-outline', 'Open Heavy Runs Guide (CLI & Colab)');
+    this.loadErrorColabBtn = el('button', 'btn btn-outline', 'Open CLI & Colab');
     this.loadErrorColabBtn.type = 'button';
     this.loadErrorColabBtn.hidden = true;
     this.loadErrorColabBtn.addEventListener('click', () => this.switchLoadTab('heavy'));
     this.loadErrorBox.append(this.loadErrorMsg, this.loadErrorColabBtn);
 
-    const demoHeader = el('h3', 'section-label', 'Built-In Instant Demos');
+    const demoHeader = el('h3', 'section-label', 'Samples');
     const demoGrid = el('div', 'demo-grid');
-    const makeDemoCard = (id: 'nyc-corridor' | 'blueprint-grid', title: string, sub: string) => {
-      const card = el('button', 'demo-card');
-      card.type = 'button';
-      card.append(el('span', 'demo-card-title', title), el('span', 'demo-card-sub', sub));
-      card.addEventListener('click', () => {
-        this.cb.onLoadDemo(id);
-        this.closeModals();
-      });
-      return card;
-    };
-    demoGrid.append(
-      makeDemoCard(
-        'nyc-corridor',
-        'Midtown NYC — 6th Ave Corridor',
-        'OpenFreeMap 3D buildings · Baseline vs. Green Wave + TSP'
-      ),
-      makeDemoCard(
-        'blueprint-grid',
-        'Synthetic 4-Way Grid (Blueprint 3D)',
-        'Zero-egress local XY academic benchmark · Offline drafting floor'
-      )
-    );
+
     const realNycCard = el('button', 'demo-card');
     realNycCard.id = 'btn-load-real-nyc';
     realNycCard.type = 'button';
-    realNycCard.style.gridColumn = '1 / -1';
     realNycCard.append(
-      el('span', 'demo-card-title', 'Real Eclipse SUMO 1.18 — Midtown NYC OSM (A/B · 287 KB)'),
-      el('span', 'demo-card-sub', 'Live OpenStreetMap extract · 180 lanes · Cars, buses, trucks, bikes · Fixed-Time vs. Actuated · 0 collisions')
+      el('span', 'demo-card-title', 'Midtown NYC (Real OSM)'),
+      el('span', 'demo-card-sub', '180 lanes · Fixed-Time vs. Actuated · 287 KB')
     );
     realNycCard.addEventListener('click', () => {
       this.cb.onLoadRealNycSample();
     });
-    demoGrid.appendChild(realNycCard);
 
     const realSumoCard = el('button', 'demo-card');
     realSumoCard.id = 'btn-load-real-sumo';
     realSumoCard.type = 'button';
-    realSumoCard.style.gridColumn = '1 / -1';
     realSumoCard.append(
-      el('span', 'demo-card-title', 'Real Eclipse SUMO 1.18 — 3×3 Actuated Grid (84 KB .sumoviz)'),
-      el('span', 'demo-card-sub', 'Generated with netgenerate + randomTrips.py + sumo · 360 frames · 120 vehicles · 48 lanes · zero collisions')
+      el('span', 'demo-card-title', '3×3 Grid (Real SUMO)'),
+      el('span', 'demo-card-sub', '48 lanes · 120 vehicles · Blueprint 3D · 84 KB')
     );
     realSumoCard.addEventListener('click', () => {
       this.cb.onLoadRealSample();
     });
-    demoGrid.appendChild(realSumoCard);
+    demoGrid.append(realNycCard, realSumoCard);
 
-    tabFiles.append(dropzone, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
+    tabFiles.append(dropzone, slotsGrid, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
     this.loadTabPanels.set('files', tabFiles);
 
     // Tab 2: Heavy Runs (Local CLI for NDA + Google Colab)
@@ -864,47 +912,56 @@ export class AppShell {
     this.exportPreviewCanvas.height = 360;
     previewWrap.appendChild(this.exportPreviewCanvas);
 
-    const formGrid = el('div', 'form-grid-2');
     const titleGroup = el('div', 'field-group');
-    const titleLbl = el('label', 'field-label', 'Slide / Clip Title');
+    const titleLbl = el('label', 'field-label', 'Title');
     titleLbl.htmlFor = 'input-export-title';
     this.exportTitleInput = el('input', 'text-input');
     this.exportTitleInput.id = 'input-export-title';
-    this.exportTitleInput.value = 'Midtown NYC — 6th Ave Signal Retiming';
+    this.exportTitleInput.value = 'Midtown NYC';
     titleGroup.append(titleLbl, this.exportTitleInput);
 
-    const durGroup = el('div', 'field-group');
-    const durLbl = el('label', 'field-label', 'Clip Duration');
-    durLbl.htmlFor = 'select-export-duration';
-    this.exportDurationSelect = el('select', 'text-input');
-    this.exportDurationSelect.id = 'select-export-duration';
-    for (const [val, txt] of [
-      ['5', '5 seconds'],
-      ['10', '10 seconds (Recommended)'],
-      ['15', '15 seconds'],
-      ['manual', 'Manual stop'],
-    ]) {
-      const o = el('option', undefined, txt);
-      o.value = val;
-      if (val === '10') o.selected = true;
-      this.exportDurationSelect.appendChild(o);
-    }
-    durGroup.append(durLbl, this.exportDurationSelect);
-    formGrid.append(titleGroup, durGroup);
+    const timeGrid = el('div', 'form-grid-2');
+    const startGroup = el('div', 'field-group');
+    const startLbl = el('label', 'field-label', 'Start (s)');
+    startLbl.htmlFor = 'input-export-start';
+    this.exportStartInput = el('input', 'text-input mono');
+    this.exportStartInput.id = 'input-export-start';
+    this.exportStartInput.type = 'number';
+    this.exportStartInput.min = '0';
+    this.exportStartInput.step = '1';
+    this.exportStartInput.value = '0';
+    startGroup.append(startLbl, this.exportStartInput);
 
+    const endGroup = el('div', 'field-group');
+    const endLbl = el('label', 'field-label', 'End (s)');
+    endLbl.htmlFor = 'input-export-end';
+    this.exportEndInput = el('input', 'text-input mono');
+    this.exportEndInput.id = 'input-export-end';
+    this.exportEndInput.type = 'number';
+    this.exportEndInput.min = '1';
+    this.exportEndInput.step = '1';
+    this.exportEndInput.value = '15';
+    endGroup.append(endLbl, this.exportEndInput);
+    timeGrid.append(startGroup, endGroup);
+
+    const optsRow = el('div');
+    optsRow.style.display = 'flex';
+    optsRow.style.flexWrap = 'wrap';
+    optsRow.style.gap = '14px';
     const hudRow = el('label', 'checkbox-row');
     this.exportHudCheck = el('input');
     this.exportHudCheck.type = 'checkbox';
     this.exportHudCheck.checked = true;
-    hudRow.append(this.exportHudCheck, document.createTextNode('Bake executive lower-third HUD (Scenario, Clock, Speed & Halted KPIs, Legend)'));
+    hudRow.append(this.exportHudCheck, document.createTextNode('Show HUD overlay'));
 
     const cropRow = el('label', 'checkbox-row');
     this.exportCropCheck = el('input');
     this.exportCropCheck.type = 'checkbox';
     this.exportCropCheck.checked = true;
-    cropRow.append(this.exportCropCheck, document.createTextNode('16:9 widescreen framing (PowerPoint / Keynote / Slides ready)'));
+    cropRow.append(this.exportCropCheck, document.createTextNode('16:9 frame'));
+    optsRow.append(hudRow, cropRow);
 
-    expBody.append(previewWrap, formGrid, hudRow, cropRow);
+    expBody.append(previewWrap, titleGroup, timeGrid, optsRow);
 
     const expFooter = el('div', 'modal-footer');
     this.exportStatus = el('span', 'mono', 'Ready');
@@ -914,7 +971,7 @@ export class AppShell {
     expActions.style.display = 'flex';
     expActions.style.gap = '8px';
 
-    const pngBtn = el('button', 'btn btn-outline', 'PNG Snapshot');
+    const pngBtn = el('button', 'btn btn-outline', 'PNG');
     pngBtn.id = 'btn-export-png';
     pngBtn.type = 'button';
     pngBtn.addEventListener('click', () => {
@@ -925,18 +982,19 @@ export class AppShell {
       });
     });
 
-    this.exportRecordBtn = el('button', 'btn btn-primary', 'Record Clip');
+    this.exportRecordBtn = el('button', 'btn btn-primary', 'Export Clip');
     this.exportRecordBtn.id = 'btn-export-record';
     this.exportRecordBtn.type = 'button';
     this.exportRecordBtn.disabled = !initialCodec;
     this.exportRecordBtn.addEventListener('click', () => {
-      const rawDur = this.exportDurationSelect.value;
-      const cap: VideoDurationCap = rawDur === 'manual' ? null : (Number(rawDur) as 5 | 10 | 15);
+      const startSec = Number(this.exportStartInput.value);
+      const endSec = Number(this.exportEndInput.value);
       this.cb.onStartRecording({
         title: this.exportTitleInput.value.trim() || 'SUMO Lens',
         includeHud: this.exportHudCheck.checked,
         fitMode: this.exportCropCheck.checked ? 'crop-16-9' : 'native',
-        durationCap: cap,
+        startSec: Number.isFinite(startSec) ? startSec : this.simBounds.start,
+        endSec: Number.isFinite(endSec) ? endSec : Math.min(this.simBounds.end, this.simBounds.start + 15),
       });
     });
 
@@ -1054,14 +1112,34 @@ export class AppShell {
     durL.htmlFor = 'select-wizard-duration';
     this.wizardDurationSelect = el('select', 'select-compact mono');
     this.wizardDurationSelect.id = 'select-wizard-duration';
-    for (const sec of [120, 180, 300, 600]) {
-      const o = el('option', undefined, `${sec}s`);
-      o.value = String(sec);
-      if (sec === 180) o.selected = true;
+    for (const [sec, txt] of [
+      ['180', '3m (180s)'],
+      ['300', '5m (300s)'],
+      ['600', '10m (600s)'],
+      ['1800', '30m (1800s)'],
+      ['3600', '1h (3600s)'],
+    ]) {
+      const o = el('option', undefined, txt);
+      o.value = sec;
+      if (sec === '180') o.selected = true;
       this.wizardDurationSelect.appendChild(o);
     }
     this.wizardDurationSelect.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
     durG.append(durL, this.wizardDurationSelect);
+
+    const stepG = el('div', 'field-group');
+    const stepL = el('label', 'field-label', 'Step (s)');
+    stepL.htmlFor = 'select-wizard-step';
+    this.wizardStepSelect = el('select', 'select-compact mono');
+    this.wizardStepSelect.id = 'select-wizard-step';
+    for (const s of ['0.5', '1.0', '2.0']) {
+      const o = el('option', undefined, `${s}s`);
+      o.value = s;
+      if (s === '0.5') o.selected = true;
+      this.wizardStepSelect.appendChild(o);
+    }
+    this.wizardStepSelect.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+    stepG.append(stepL, this.wizardStepSelect);
 
     const demG = el('div', 'field-group');
     const demL = el('label', 'field-label', 'Demand');
@@ -1080,7 +1158,7 @@ export class AppShell {
     }
     this.wizardDemandSelect.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
     demG.append(demL, this.wizardDemandSelect);
-    wizGrid.append(durG, demG);
+    wizGrid.append(durG, stepG);
 
     const vehGroup = el('div', 'field-group');
     vehGroup.appendChild(el('span', 'field-label', 'Vehicle Classes'));
@@ -1120,10 +1198,10 @@ export class AppShell {
     this.wizardAbCheck.type = 'checkbox';
     this.wizardAbCheck.checked = true;
     this.wizardAbCheck.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
-    abRow.append(this.wizardAbCheck, document.createTextNode('Run A/B comparison (Fixed-Time vs. Actuated)'));
+    abRow.append(this.wizardAbCheck, document.createTextNode('Generate pair (Fixed-Time vs. Actuated)'));
 
     const cmdGroup = el('div', 'field-group');
-    cmdGroup.appendChild(el('span', 'field-label', 'SUMO CLI Preview (osmWebWizard pipeline)'));
+    cmdGroup.appendChild(el('span', 'field-label', 'CLI Command (paste in terminal or Colab)'));
     this.wizardCliPreview = el('div', 'code-block');
     this.wizardCliPreview.id = 'wizard-cli-preview';
     this.wizardCliPreview.style.fontSize = '10px';
@@ -1135,7 +1213,7 @@ export class AppShell {
     wizBtns.style.display = 'flex';
     wizBtns.style.flexDirection = 'column';
     wizBtns.style.gap = '6px';
-    const copyBtn = el('button', 'btn btn-primary', 'Copy Local CLI Command');
+    const copyBtn = el('button', 'btn btn-primary', 'Copy CLI Command');
     copyBtn.id = 'btn-wizard-copy-cli';
     copyBtn.type = 'button';
     copyBtn.addEventListener('click', () => this.cb.onWizardCopyCli());
@@ -1158,11 +1236,11 @@ export class AppShell {
       sizeGroup,
       wizNameGroup,
       wizGrid,
+      demG,
       vehGroup,
       abRow,
       cmdGroup,
-      wizBtns,
-      el('p', 'dropzone-hint', 'Done running? Drop both .sumoviz files anywhere on the map to compare A/B instantly.')
+      wizBtns
     );
     this.wizardDrawer.append(wizHeader, wizBody);
 
@@ -1174,6 +1252,7 @@ export class AppShell {
       this.legendStrip,
       this.attributionPill,
       hudBottom,
+      geControls,
       this.inspectorDrawer,
       this.wizardDrawer,
       this.loadModal,
@@ -1230,7 +1309,9 @@ export class AppShell {
   setTheme(theme: ThemeId): void {
     this.currentTheme = theme;
     document.documentElement.setAttribute('data-theme', theme);
-    this.themeSelect.value = theme;
+    for (const [id, btn] of this.themeBtns) {
+      btn.setAttribute('aria-pressed', id === theme ? 'true' : 'false');
+    }
     this.syncThemeLegend(theme);
   }
 
@@ -1264,20 +1345,33 @@ export class AppShell {
     this.speedSelect.value = String(rate);
   }
 
+  setSlotLabels(subA: string, subB?: string): void {
+    this.slotASub.textContent = subA;
+    this.slotBSub.textContent = subB ?? 'Optional second setup';
+  }
+
   setScenarioMeta(
     name: string,
     subtitle: string,
     hasPair: boolean,
     variant: 'baseline' | 'intervention',
     delta?: ScenarioDelta,
-    seedCount = 1
+    seedCount = 1,
+    labelA = 'Setup A',
+    labelB = 'Setup B'
   ): void {
+    this.labelA = labelA;
+    this.labelB = labelB;
     this.scenarioNameEl.textContent = name;
     this.scenarioSubEl.textContent = subtitle;
     this.exportTitleInput.value = name;
     this.variantGroup.style.display = hasPair ? 'inline-flex' : 'none';
+    this.btnBaseline.textContent = labelA;
+    this.btnIntervention.textContent = labelB;
     this.btnBaseline.setAttribute('aria-pressed', variant === 'baseline' ? 'true' : 'false');
     this.btnIntervention.setAttribute('aria-pressed', variant === 'intervention' ? 'true' : 'false');
+    this.compareColA.textContent = labelA.slice(0, 10);
+    this.compareColB.textContent = labelB.slice(0, 10);
 
     if (hasPair && delta) {
       this.deltaPill.hidden = false;
@@ -1285,53 +1379,75 @@ export class AppShell {
       const smsSign = delta.smsDeltaPct >= 0 ? '+' : '';
       const haltSign = delta.haltedDeltaPct >= 0 ? '+' : '';
       const polarityClass =
-        delta.smsDeltaPct >= 5
-          ? 'delta-good'
-          : delta.smsDeltaPct <= -5
-            ? 'delta-bad'
-            : 'delta-neutral';
+        seedCount < 3
+          ? 'delta-neutral'
+          : delta.smsDeltaPct >= 5
+            ? 'delta-good'
+            : delta.smsDeltaPct <= -5
+              ? 'delta-bad'
+              : 'delta-neutral';
       const badge = el(
         'span',
         `${polarityClass} mono`,
-        `${smsSign}${delta.smsDeltaPct.toFixed(0)}% speed · ${haltSign}${delta.haltedDeltaPct.toFixed(0)}% halted`
+        `${smsSign}${delta.smsDeltaPct.toFixed(0)}% spd · ${haltSign}${delta.haltedDeltaPct.toFixed(0)}% halt`
       );
-      const seedChip = el(
-        'span',
-        'seed-chip mono',
-        seedCount <= 1 ? '1 seed · no CI' : `${seedCount} seeds`
-      );
-      this.deltaPill.append(el('span', undefined, 'Intervention vs Baseline:'), badge, seedChip);
+      this.deltaPill.append(el('span', 'kpi-dot-sep', '|'), badge);
+      if (!delta.exposureSymmetric) {
+        this.deltaPill.appendChild(el('span', 'compare-warn mono', 'Asymmetric'));
+      }
+      if (seedCount <= 1) {
+        this.deltaPill.appendChild(el('span', 'seed-chip mono', '1 seed'));
+      }
     } else {
       this.deltaPill.hidden = true;
     }
   }
 
   setTimelineBounds(startSec: number, endSec: number): void {
+    const safeEnd = Math.max(startSec + 0.1, endSec);
+    this.simBounds = { start: startSec, end: safeEnd };
     this.scrubber.min = String(startSec);
-    this.scrubber.max = String(Math.max(startSec + 0.1, endSec));
+    this.scrubber.max = String(safeEnd);
     this.scrubberStart.textContent = this.formatShortClock(startSec);
-    this.scrubberEnd.textContent = this.formatShortClock(endSec);
+    this.scrubberEnd.textContent = this.formatShortClock(safeEnd);
+    this.exportStartInput.min = String(Math.floor(startSec));
+    this.exportStartInput.max = String(Math.ceil(safeEnd));
+    this.exportEndInput.min = String(Math.floor(startSec));
+    this.exportEndInput.max = String(Math.ceil(safeEnd));
+    this.exportStartInput.value = String(Math.floor(startSec));
+    this.exportEndInput.value = String(Math.min(Math.ceil(safeEnd), Math.floor(startSec) + 15));
   }
 
   setClock(sec: number): void {
     this.scrubber.value = String(sec);
-    const mins = Math.floor(Math.max(0, sec) / 60);
-    const rem = Math.max(0, sec) - mins * 60;
-    this.clockEl.textContent = `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+    const safe = Math.max(0, sec);
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const rem = safe - hrs * 3600 - mins * 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = rem.toFixed(1).padStart(4, '0');
+    this.clockEl.textContent = hrs > 0 ? `${String(hrs).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
   private formatShortClock(sec: number): string {
     const s = Math.max(0, Math.round(sec));
-    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    return hrs > 0
+      ? `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+      : `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   }
 
   updateInspector(state: InspectorState): void {
     const { kpis } = state;
+    this.liveKpiText.textContent = `SMS ${kpis.spaceMeanSpeedKmh.toFixed(1)} km/h · Halted ${kpis.haltedSharePct.toFixed(0)}% · Delay ${kpis.meanDelaySec.toFixed(0)}s · Veh ${state.liveActiveVehicles}`;
+
     if (kpis.seedCount <= 1) {
-      this.provenanceBadge.textContent = 'Single-seed run (no confidence interval)';
+      this.provenanceBadge.textContent = '1 seed · no CI';
       this.provenanceBadge.classList.remove('multi-seed');
     } else {
-      this.provenanceBadge.textContent = `Aggregated across ${kpis.seedCount} simulation seeds`;
+      this.provenanceBadge.textContent = `${kpis.seedCount} seeds`;
       this.provenanceBadge.classList.add('multi-seed');
     }
 
@@ -1344,10 +1460,10 @@ export class AppShell {
     this.kpiPeakVal.textContent = String(kpis.peakActiveVehicles);
     this.kpiUniqueSub.textContent = `${kpis.uniqueVehicles} unique · ${state.liveActiveVehicles} now`;
 
-    this.diagCoord.textContent = state.coordMode === 'wgs84' ? 'WGS84 (Geo 3D)' : 'Local XY (Blueprint)';
-    this.diagLod.textContent = `${state.lod === '3d' ? 'Low-Poly 3D' : 'Dots'} (z${state.zoom.toFixed(1)})`;
+    this.diagCoord.textContent = state.coordMode === 'wgs84' ? 'WGS84' : 'Local XY';
+    this.diagLod.textContent = `${state.lod === '3d' ? '3D' : 'Dots'} (z${state.zoom.toFixed(1)})`;
     this.diagFrameMs.textContent = state.p95FrameMs > 0 ? `${state.p95FrameMs.toFixed(1)} ms` : '—';
-    this.diagTeleports.textContent = `${kpis.teleportJumps}${state.subsampled ? ' (subsampled)' : ''}`;
+    this.diagTeleports.textContent = `${kpis.teleportJumps}${state.subsampled ? ' (sub)' : ''}`;
 
     if (state.baselineKpis && state.interventionKpis && state.delta) {
       this.compareSection.style.display = 'block';
@@ -1377,6 +1493,8 @@ export class AppShell {
         for (const v of vals) tr.appendChild(el('td', undefined, v));
         this.compareBody.appendChild(tr);
       }
+      this.compareColA.title = this.labelA;
+      this.compareColB.title = this.labelB;
     } else {
       this.compareSection.style.display = 'none';
     }
@@ -1415,7 +1533,7 @@ export class AppShell {
       this.cb.onWizardToggle(false);
     }
     this.inspectorDrawer.hidden = !this.isInspectorOpen;
-    this.inspectorBtn.setAttribute('aria-expanded', this.isInspectorOpen ? 'true' : 'false');
+    this.liveKpiStrip.setAttribute('aria-expanded', this.isInspectorOpen ? 'true' : 'false');
   }
 
   isInspectorDrawerOpen(): boolean {
@@ -1429,7 +1547,7 @@ export class AppShell {
     if (next && this.isInspectorOpen) {
       this.isInspectorOpen = false;
       this.inspectorDrawer.hidden = true;
-      this.inspectorBtn.setAttribute('aria-expanded', 'false');
+      this.liveKpiStrip.setAttribute('aria-expanded', 'false');
     }
     this.wizardDrawer.hidden = !next;
     this.wizardBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
@@ -1450,6 +1568,7 @@ export class AppShell {
       name: this.wizardNameInput.value.trim() || 'OSM Scenario',
       sizeM: Number(this.wizardSizeRange.value) || 650,
       durationSec: Number(this.wizardDurationSelect.value) || 180,
+      stepLengthSec: Number(this.wizardStepSelect.value) || 0.5,
       demand: (this.wizardDemandSelect.value as DemandPreset) || 'medium',
       vehicles,
       abCompare: this.wizardAbCheck.checked,

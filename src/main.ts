@@ -18,7 +18,6 @@ import {
   compositeFrameToCanvas,
   exportPngSnapshot,
   probeVideoMimeType,
-  type VideoDurationCap,
 } from './export/exporter';
 import {
   clearByoKey,
@@ -60,9 +59,12 @@ class SumoLensApp {
   private activeBundle: SumoVizBundle;
   private baselineKpis: ScenarioKpis;
   private interventionKpis?: ScenarioKpis;
+  private labelA = 'Setup A';
+  private labelB = 'Setup B';
   private haltingThresholdMps = 0.1;
 
   private simTimeSec = 0;
+  private recordEndSec: number | null = null;
   private playbackRate = 1;
   private playing = true;
   private theme: ThemeId = 'paper';
@@ -107,6 +109,7 @@ class SumoLensApp {
         },
         onColorModeChange: (mode) => this.setColorMode(mode),
         onCameraPreset: (preset) => this.setCameraPreset(preset),
+        onResetCamera: () => this.scene.resetView(),
         onHaltingThresholdChange: (mps) => this.setHaltingThreshold(mps),
         onLoadDemo: (id) => this.loadDemo(id),
         onLoadRealSample: () => void this.loadRealSample(),
@@ -118,12 +121,13 @@ class SumoLensApp {
         onWizardDownloadRecipe: () => this.downloadWizardRecipe(),
         onWizardOpenColab: () => void this.openWizardInColab(),
         onFilesSelected: (files) => this.handleFiles(files),
+        onFileSlotSelected: (slot, files) => this.handleFiles(files, slot),
         onCancelLoad: () => this.cancelActiveWorker(),
         onSaveBasemapConfig: (cfg) => this.applyBasemapConfig(cfg),
         onClearByoKey: () => {
           clearByoKey();
           this.scene.setBasemapConfig({ provider: 'osm-free' });
-          this.shell.showNotice('Cleared saved API key and reverted to zero-key OpenFreeMap 3D.');
+          this.shell.showNotice('Cleared API key — using OpenFreeMap 3D.');
         },
         onExportPng: (opts) => void this.handleExportPng(opts),
         onStartRecording: (opts) => this.handleStartRecording(opts),
@@ -164,8 +168,20 @@ class SumoLensApp {
     this.applyScenarioPair(this.pair, true);
     if (demoId === 'nyc-corridor') {
       void this.loadRealNycSample(false);
+    } else if (demoId === 'blueprint-grid') {
+      void this.loadRealSample();
     }
     this.startLoop();
+  }
+
+  private deriveLabel(tag: string | undefined, fallback: string): string {
+    if (!tag) return fallback;
+    if (/fixed/i.test(tag)) return 'Fixed-Time';
+    if (/actuated/i.test(tag)) return 'Actuated';
+    if (/priority|tsp/i.test(tag)) return 'Priority';
+    if (/green/i.test(tag)) return 'Green Wave';
+    const short = tag.split('·')[0].trim();
+    return short.length > 0 && short.length <= 14 ? short : fallback;
   }
 
   private bindGlobalEvents(): void {
@@ -302,6 +318,12 @@ class SumoLensApp {
     this.shell.setTheme(targetTheme);
     this.scene.setTheme(targetTheme);
 
+    this.labelA = this.deriveLabel(pair.baseline.manifest.scenarioTag, 'Setup A');
+    this.labelB = this.deriveLabel(pair.intervention?.manifest.scenarioTag, 'Setup B');
+    this.shell.setSlotLabels(
+      pair.baseline.manifest.scenarioTag || pair.baseline.manifest.name,
+      pair.intervention ? (pair.intervention.manifest.scenarioTag || pair.intervention.manifest.name) : undefined
+    );
     const delta =
       this.interventionKpis ? computeScenarioDelta(this.baselineKpis, this.interventionKpis) : undefined;
     this.shell.setScenarioMeta(
@@ -310,7 +332,9 @@ class SumoLensApp {
       Boolean(pair.intervention),
       this.activeVariant,
       delta,
-      this.baselineKpis.seedCount
+      this.baselineKpis.seedCount,
+      this.labelA,
+      this.labelB
     );
 
     this.scene.loadBundle(this.activeBundle, resetCamera);
@@ -337,7 +361,9 @@ class SumoLensApp {
       Boolean(this.pair.intervention),
       variant,
       delta,
-      nextBundle.kpis.seedCount
+      nextBundle.kpis.seedCount,
+      this.labelA,
+      this.labelB
     );
     this.needsRender = true;
     this.renderSimulationFrame();
@@ -423,7 +449,7 @@ class SumoLensApp {
       name: d.name,
       bbox: computeBboxAroundCenter(lon, lat, half, half),
       durationSec: d.durationSec,
-      stepLengthSec: 0.5,
+      stepLengthSec: d.stepLengthSec,
       demand: d.demand,
       vehicles: d.vehicles,
       abCompare: d.abCompare,
@@ -577,7 +603,9 @@ class SumoLensApp {
       Boolean(this.pair.intervention),
       this.activeVariant,
       delta,
-      this.activeBundle.kpis.seedCount
+      this.activeBundle.kpis.seedCount,
+      this.labelA,
+      this.labelB
     );
     this.pushInspectorUpdate();
   }
@@ -600,7 +628,7 @@ class SumoLensApp {
     try {
       this.shell.setLoadProgress(true, 20, `Decoding ${files[0].name} & ${files[1].name}…`);
       const [bufA, bufB] = await Promise.all([files[0].arrayBuffer(), files[1].arrayBuffer()]);
-      this.shell.setLoadProgress(true, 65, 'Pairing Baseline & Intervention scenarios…');
+      this.shell.setLoadProgress(true, 65, 'Pairing Setup A & Setup B…');
       const [bundleA, bundleB] = await Promise.all([decodeSumoViz(bufA), decodeSumoViz(bufB)]);
       const paired = pairSumoVizBundles([bundleA, bundleB]);
       const isLocal = paired.baseline.manifest.coordMode === 'local_xy';
@@ -608,8 +636,8 @@ class SumoLensApp {
         id: 'local-pair',
         label: paired.baseline.manifest.name,
         subtitle: isLocal
-          ? 'Paired A/B · Local XY Blueprint 3D'
-          : `Paired A/B · ${paired.baseline.frameCount} frames`,
+          ? 'Paired · Local XY Blueprint 3D'
+          : `Paired · ${paired.baseline.frameCount} frames`,
         defaultTheme: isLocal ? 'blueprint' : this.theme === 'blueprint' ? 'paper' : this.theme,
         baseline: paired.baseline,
         intervention: paired.intervention,
@@ -617,7 +645,7 @@ class SumoLensApp {
       this.shell.setLoadProgress(false);
       this.applyScenarioPair(pair, true);
       this.shell.closeModals();
-      this.shell.showNotice(`Loaded paired A/B comparison: ${files[0].name} vs. ${files[1].name}`);
+      this.shell.showNotice(`Comparing ${files[0].name} vs. ${files[1].name}`);
     } catch (err) {
       this.shell.setLoadProgress(false);
       this.shell.setLoadError(
@@ -627,12 +655,12 @@ class SumoLensApp {
     }
   }
 
-  private handleFiles(files: File[]): void {
+  private handleFiles(files: File[], slot?: 'A' | 'B'): void {
     this.cancelActiveWorker();
     this.shell.setLoadError(null, false);
 
     const sumovizFiles = files.filter((f) => /\.sumoviz(\.gz)?$/i.test(f.name));
-    if (sumovizFiles.length >= 2) {
+    if (!slot && sumovizFiles.length >= 2) {
       void this.handlePairedSumoViz(sumovizFiles.slice(0, 2));
       return;
     }
@@ -642,7 +670,7 @@ class SumoLensApp {
 
     if (!sumovizFile && !fcdFile) {
       this.shell.setLoadProgress(false);
-      this.shell.setLoadError('Please select a .sumoviz bundle or a SUMO .fcd.xml (+ optional .net.xml) file.');
+      this.shell.setLoadError('Select a .sumoviz bundle or a SUMO .fcd.xml (+ optional .net.xml).');
       return;
     }
 
@@ -671,21 +699,35 @@ class SumoLensApp {
         const bundle = msg.bundle;
         this.cancelActiveWorker();
         const isLocal = bundle.manifest.coordMode === 'local_xy';
+        if (slot === 'B') {
+          const pair: ScenarioPair = {
+            ...this.pair,
+            id: 'local-pair',
+            subtitle: `${this.pair.baseline.frameCount} frames · comparing 2 setups`,
+            intervention: bundle,
+          };
+          this.applyScenarioPair(pair, false);
+          this.selectVariant('intervention');
+          this.shell.closeModals();
+          this.shell.showNotice(`Added Setup B: ${bundle.manifest.name}`);
+          return;
+        }
         const pair: ScenarioPair = {
           id: 'local-upload',
           label: bundle.manifest.name,
           subtitle: isLocal
-            ? 'Local XY · Blueprint 3D (auto-detected)'
+            ? 'Local XY · Blueprint 3D'
             : `${bundle.frameCount} frames · ${bundle.vehId.length.toLocaleString()} records`,
           defaultTheme: isLocal ? 'blueprint' : this.theme === 'blueprint' ? 'paper' : this.theme,
           baseline: bundle,
+          intervention: slot === 'A' ? this.pair.intervention : undefined,
         };
         this.applyScenarioPair(pair, true);
         this.shell.closeModals();
         this.shell.showNotice(
           isLocal
-            ? 'No geo projection detected — switched cleanly to offline Blueprint 3D floor.'
-            : `Loaded ${bundle.manifest.name} locally (${bundle.frameCount} frames).`
+            ? 'No geo projection detected — switched to Blueprint 3D.'
+            : `Loaded ${bundle.manifest.name} (${bundle.frameCount} frames).`
         );
       }
     };
@@ -720,7 +762,7 @@ class SumoLensApp {
       includeHud,
       fitMode,
       title,
-      scenarioTag: this.activeBundle.manifest.scenarioTag ?? (this.activeVariant === 'intervention' ? 'Intervention' : 'Baseline'),
+      scenarioTag: this.activeBundle.manifest.scenarioTag ?? (this.activeVariant === 'intervention' ? this.labelB : this.labelA),
       seedCount: kpis.seedCount,
       clockSec: this.simTimeSec,
       playbackRate: this.playbackRate,
@@ -738,7 +780,7 @@ class SumoLensApp {
         this.getCurrentHudOpts(opts.title, opts.includeHud, opts.fitMode),
         `sumo-lens-${this.activeVariant}.png`
       );
-      this.shell.showNotice('Exported high-resolution PNG snapshot.');
+      this.shell.showNotice('Exported PNG snapshot.');
     } catch (err) {
       this.shell.showNotice(sanitizeErrorMessage(err instanceof Error ? err.message : 'PNG export failed.'));
     }
@@ -748,9 +790,22 @@ class SumoLensApp {
     title: string;
     includeHud: boolean;
     fitMode: 'crop-16-9' | 'native';
-    durationCap: VideoDurationCap;
+    startSec: number;
+    endSec: number;
   }): void {
     if (this.recorder?.isRecording) return;
+    const minT = this.activeBundle.frameCount > 0 ? this.activeBundle.frameTimes[0] : 0;
+    const maxT =
+      this.activeBundle.frameCount > 0
+        ? this.activeBundle.frameTimes[this.activeBundle.frameCount - 1]
+        : this.activeBundle.manifest.duration;
+    const startSec = Math.max(minT, Math.min(maxT - 0.5, opts.startSec));
+    const endSec = Math.max(startSec + 0.5, Math.min(maxT, opts.endSec));
+
+    this.simTimeSec = startSec;
+    this.recordEndSec = endSec;
+    this.shell.setClock(startSec);
+    this.renderSimulationFrame();
     if (!this.playing) {
       this.playing = true;
       this.shell.setPlaying(true);
@@ -760,20 +815,24 @@ class SumoLensApp {
       () => this.scene.getCanvases(),
       {
         ...this.getCurrentHudOpts(opts.title, opts.includeHud, opts.fitMode),
-        maxDurationSec: opts.durationCap,
+        maxDurationSec: null,
         filename: `sumo-lens-${this.activeVariant}`,
         getDynamicFrameOpts: () => this.getCurrentHudOpts(opts.title, opts.includeHud, opts.fitMode),
-        onProgress: (elapsed, cap) => {
-          const capLabel = cap !== null ? ` / ${cap}s` : '';
-          this.shell.setRecordingState(true, `Recording ${elapsed.toFixed(1)}s${capLabel}`);
+        onProgress: (elapsed) => {
+          this.shell.setRecordingState(
+            true,
+            `Recording ${elapsed.toFixed(1)}s (${this.simTimeSec.toFixed(0)}s / ${endSec.toFixed(0)}s)`
+          );
         },
         onComplete: (res) => {
           this.recorder = null;
+          this.recordEndSec = null;
           this.shell.setRecordingState(false, `Saved ${res.filename} (${res.durationSec.toFixed(1)}s)`);
           this.shell.showNotice(`Clip saved: ${res.filename}`);
         },
         onError: (err) => {
           this.recorder = null;
+          this.recordEndSec = null;
           this.shell.setRecordingState(false, sanitizeErrorMessage(err.message));
         },
       }
@@ -782,21 +841,27 @@ class SumoLensApp {
     try {
       const mime = session.start();
       this.recorder = session;
-      this.shell.setRecordingState(true, `Recording (${mime.includes('mp4') ? 'MP4' : 'WebM'})…`);
+      this.shell.setRecordingState(
+        true,
+        `Recording ${startSec.toFixed(0)}s→${endSec.toFixed(0)}s (${mime.includes('mp4') ? 'MP4' : 'WebM'})…`
+      );
     } catch (err) {
+      this.recordEndSec = null;
       this.shell.setRecordingState(false, sanitizeErrorMessage(err instanceof Error ? err.message : 'Recording failed'));
     }
   }
 
   private async handleStopRecording(): Promise<void> {
     if (!this.recorder) return;
+    this.recordEndSec = null;
     await this.recorder.stop();
   }
 
   private handleCancelRecording(): void {
+    this.recordEndSec = null;
     this.recorder?.cancel();
     this.recorder = null;
-    this.shell.setRecordingState(false, 'Recording canceled');
+    this.shell.setRecordingState(false, 'Canceled');
   }
 
   private renderSimulationFrame(): void {
@@ -858,7 +923,14 @@ class SumoLensApp {
         const minT = this.activeBundle.frameTimes[0];
         const maxT = this.activeBundle.frameTimes[this.activeBundle.frameCount - 1];
         this.simTimeSec += dtSec * this.playbackRate;
-        if (this.simTimeSec > maxT) this.simTimeSec = minT;
+        if (this.recordEndSec !== null && this.recorder?.isRecording && this.simTimeSec >= this.recordEndSec) {
+          this.simTimeSec = this.recordEndSec;
+          this.shell.setClock(this.simTimeSec);
+          this.renderSimulationFrame();
+          void this.handleStopRecording();
+        } else if (this.simTimeSec > maxT) {
+          this.simTimeSec = minT;
+        }
         this.shell.setClock(this.simTimeSec);
         this.needsRender = true;
       }

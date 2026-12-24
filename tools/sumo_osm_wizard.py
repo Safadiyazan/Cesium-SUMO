@@ -535,7 +535,7 @@ def main() -> int:
         bbox = (float(b["west"]), float(b["south"]), float(b["east"]), float(b["north"]))
         _parse_bbox(",".join(str(v) for v in bbox))
         name = name or str(data.get("name") or args.recipe.stem)
-        end = max(30, min(3600, int(data.get("durationSec", end))))
+        end = max(30, min(7200, int(data.get("durationSec", end))))
         step_length = max(0.1, min(2.0, float(data.get("stepLengthSec", step_length))))
         demand = str(data.get("demand", demand))
         if demand not in DEMAND_PERIOD_BASE:

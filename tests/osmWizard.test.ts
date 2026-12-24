@@ -130,5 +130,32 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(clamped.vehicles).toEqual(['car']);
     expect(clamped.abCompare).toBe(false);
     expect(clamped.seed).toBe(0);
+
+    const oneHour = parseWizardRecipe(
+      JSON.stringify({
+        schemaVersion: 1,
+        name: 'One Hour Run',
+        bbox: { west: -73.99, south: 40.75, east: -73.98, north: 40.76 },
+        durationSec: 3600,
+        stepLengthSec: 1.0,
+        demand: 'medium',
+        vehicles: ['car', 'bus'],
+        abCompare: true,
+        seed: 42,
+      })
+    );
+    expect(oneHour.durationSec).toBe(3600);
+    expect(buildWizardCliCommand(oneHour)).toContain('--end 3600');
+    expect(buildWizardCliCommand(oneHour)).toContain('--step-length 1');
+
+    const capped = parseWizardRecipe(
+      JSON.stringify({
+        schemaVersion: 1,
+        name: 'Over Two Hours',
+        bbox: { west: -73.99, south: 40.75, east: -73.98, north: 40.76 },
+        durationSec: 99999,
+      })
+    );
+    expect(capped.durationSec).toBe(7200);
   });
 });

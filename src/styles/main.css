@@ -198,14 +198,14 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: min(560px, calc(100vw - 380px));
+  max-width: min(600px, calc(100vw - 340px));
 }
 
 .brand-bar {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px 6px 8px;
+  padding: 5px 10px 5px 8px;
   border-radius: var(--radius-md);
   flex-wrap: wrap;
 }
@@ -213,17 +213,19 @@ a:focus-visible {
 .brand-mark {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding-right: 10px;
   border-right: 1px solid var(--border);
 }
 
 .brand-logo {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: var(--text-primary);
-  color: var(--surface-solid);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  font-size: 16px;
+  line-height: 1;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -589,7 +591,7 @@ a:focus-visible {
   position: fixed;
   top: 66px;
   right: 16px;
-  bottom: 84px;
+  bottom: 112px;
   width: 316px;
   max-width: calc(100vw - 32px);
   z-index: 25;
@@ -1037,20 +1039,135 @@ a:focus-visible {
   display: none;
 }
 
+/* Clickable Compact Live KPI Strip */
+.live-kpi-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  flex-wrap: wrap;
+  border: 1px solid var(--border);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.live-kpi-strip:hover {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+}
+
+.kpi-dot-sep {
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.compare-warn {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* Google Earth-style Bottom-Right View & Camera Stack */
+.ge-controls {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  gap: 2px;
+}
+
+.ge-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.ge-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.ge-btn[aria-pressed='true'] {
+  background: var(--cta-bg);
+  color: var(--cta-text);
+}
+
+.compare-slots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.slot-card-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.slot-card-sub {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 900px) {
   .hud-top-left {
     max-width: calc(100vw - 32px);
   }
   .hud-top-right {
     top: auto;
-    bottom: 92px;
+    bottom: 120px;
     right: 12px;
+  }
+  .ge-controls {
+    right: 12px;
+    bottom: 164px;
   }
   .legend-strip {
     display: none;
   }
   .demo-grid,
-  .form-grid-2 {
+  .form-grid-2,
+  .compare-slots {
     grid-template-columns: 1fr;
   }
   .attribution-pill {

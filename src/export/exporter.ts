@@ -70,11 +70,12 @@ export function probeVideoMimeType(): string | null {
 
 function formatClock(sec: number): string {
   const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
-  const mins = Math.floor(safe / 60);
-  const rem = safe - mins * 60;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const rem = safe - hrs * 3600 - mins * 60;
   const mm = String(mins).padStart(2, '0');
   const ss = rem.toFixed(1).padStart(4, '0');
-  return `${mm}:${ss}`;
+  return hrs > 0 ? `${String(hrs).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 function drawRoundedPanel(

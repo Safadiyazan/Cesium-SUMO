@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Zero-backend 3D playback & clip studio for SUMO traffic simulations — evolved from Cesium-SUMO.",
+  "description": "Zero-backend 3D playback & clip studio for Eclipse SUMO traffic simulations.",
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",

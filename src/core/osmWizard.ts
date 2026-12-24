@@ -115,7 +115,7 @@ export function buildWizardCliCommand(recipe: OsmWizardRecipe): string {
   const bboxStr = formatBboxParam(recipe.bbox);
   const demand: DemandPreset = VALID_DEMANDS.has(recipe.demand) ? recipe.demand : 'medium';
   const vehicles = normalizeVehicles(recipe.vehicles);
-  const dur = Math.max(30, Math.min(3600, Math.round(Number.isFinite(recipe.durationSec) ? recipe.durationSec : 180)));
+  const dur = Math.max(30, Math.min(7200, Math.round(Number.isFinite(recipe.durationSec) ? recipe.durationSec : 180)));
   const step = Math.max(0.1, Math.min(2.0, Number.isFinite(recipe.stepLengthSec) ? recipe.stepLengthSec : 0.5));
   const seed = Math.max(0, Math.round(Number.isFinite(recipe.seed) ? recipe.seed : 42));
   const slug = sanitizeScenarioSlug(recipe.name);
@@ -151,7 +151,7 @@ export function serializeWizardRecipe(recipe: OsmWizardRecipe): string {
       east: Number(recipe.bbox.east.toFixed(6)),
       north: Number(recipe.bbox.north.toFixed(6)),
     },
-    durationSec: Math.max(30, Math.min(3600, Math.round(Number.isFinite(recipe.durationSec) ? recipe.durationSec : 180))),
+    durationSec: Math.max(30, Math.min(7200, Math.round(Number.isFinite(recipe.durationSec) ? recipe.durationSec : 180))),
     stepLengthSec: Math.max(0.1, Math.min(2.0, Number.isFinite(recipe.stepLengthSec) ? recipe.stepLengthSec : 0.5)),
     demand: VALID_DEMANDS.has(recipe.demand) ? recipe.demand : 'medium',
     vehicles: normalizeVehicles(recipe.vehicles),
@@ -181,7 +181,7 @@ export function parseWizardRecipe(jsonText: string): OsmWizardRecipe {
     bbox: { west, south, east, north },
     durationSec:
       typeof parsed.durationSec === 'number' && Number.isFinite(parsed.durationSec)
-        ? Math.max(30, Math.min(3600, Math.round(parsed.durationSec)))
+        ? Math.max(30, Math.min(7200, Math.round(parsed.durationSec)))
         : 180,
     stepLengthSec:
       typeof parsed.stepLengthSec === 'number' && Number.isFinite(parsed.stepLengthSec)
