@@ -21,6 +21,8 @@ import {
 } from './export/exporter';
 import {
   clearByoKey,
+  createGoogleTileSession,
+  getEmbeddedGoogleDemoKey,
   loadBasemapConfig,
   sanitizeErrorMessage,
   saveBasemapConfig,
@@ -631,6 +633,26 @@ class SumoLensApp {
 
   private applyBasemapConfig(cfg: BasemapConfig): void {
     saveBasemapConfig(cfg);
+    if (cfg.provider === 'google-byo') {
+      const key = cfg.apiKey?.trim() || getEmbeddedGoogleDemoKey();
+      if (!key) {
+        this.shell.showNotice('Enter a Google Maps key (or set VITE_GOOGLE_MAPS_DEMO_KEY in GitHub Secrets).');
+        return;
+      }
+      const mapType = this.theme === 'slate' ? 'satellite' : 'roadmap';
+      void createGoogleTileSession(key, mapType)
+        .then((session) => {
+          this.scene.setBasemapConfig({ ...cfg, apiKey: key, googleSessionToken: session });
+          this.shell.showNotice(`Connected Google Maps (${mapType}).`);
+        })
+        .catch((err) => {
+          this.scene.setBasemapConfig({ provider: 'osm-free' });
+          this.shell.showNotice(
+            sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Map Tiles failed — using OpenFreeMap 3D.')
+          );
+        });
+      return;
+    }
     this.scene.setBasemapConfig(cfg);
     this.shell.showNotice('Updated basemap adapter settings.');
   }

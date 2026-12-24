@@ -48,6 +48,8 @@ jobs:
         run: npm test
 
       - name: Build static site
+        env:
+          VITE_GOOGLE_MAPS_DEMO_KEY: ${{ secrets.VITE_GOOGLE_MAPS_DEMO_KEY }}
         run: npm run build
 
       - name: Configure GitHub Pages

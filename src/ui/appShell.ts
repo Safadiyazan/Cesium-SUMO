@@ -834,6 +834,7 @@ export class AppShell {
     this.providerSelect.id = 'select-provider';
     for (const [val, txt] of [
       ['osm-free', 'OpenFreeMap 3D (Default · Zero API Key)'],
+      ['google-byo', 'Google Maps (BYO / Demo Key)'],
       ['mapbox-byo', 'Mapbox GL Style (BYO Public Token)'],
       ['custom-byo', 'Custom HTTPS Vector Style URL'],
     ]) {
@@ -1301,7 +1302,7 @@ export class AppShell {
 
   private syncAdapterFields(): void {
     const p = this.providerSelect.value as BasemapProvider;
-    this.apiKeyGroup.style.display = p === 'mapbox-byo' ? 'flex' : 'none';
+    this.apiKeyGroup.style.display = p === 'mapbox-byo' || p === 'google-byo' ? 'flex' : 'none';
     this.customUrlGroup.style.display = p === 'custom-byo' ? 'flex' : 'none';
   }
 

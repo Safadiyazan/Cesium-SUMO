@@ -6,6 +6,7 @@ export interface BasemapConfig {
   apiKey?: string;
   customStyleUrl?: string;
   rememberOnDevice?: boolean;
+  googleSessionToken?: string;
 }
 
 const STORAGE_KEY = 'sumo-lens.basemap-config.v1';
@@ -14,9 +15,17 @@ const OPENFREEMAP_GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{ran
 
 const VALID_PROVIDERS: ReadonlySet<BasemapProvider> = new Set([
   'osm-free',
+  'google-byo',
   'mapbox-byo',
   'custom-byo',
 ]);
+
+/** Optional referrer-restricted Demo Key injected at build time via GitHub Actions Secret. */
+export function getEmbeddedGoogleDemoKey(): string | undefined {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const val = env?.VITE_GOOGLE_MAPS_DEMO_KEY?.trim();
+  return val && val.length > 0 ? val : undefined;
+}
 
 function canPersistToLocalStorage(): boolean {
   if (typeof window === 'undefined' || typeof location === 'undefined') return false;
@@ -356,6 +365,83 @@ function buildMinimalArchitecturalStyle(theme: 'paper' | 'slate'): StyleSpecific
   };
 }
 
+export async function createGoogleTileSession(
+  apiKey: string,
+  mapType: 'roadmap' | 'satellite' = 'roadmap'
+): Promise<string> {
+  const res = await fetch(
+    `https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(apiKey.trim())}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mapType,
+        language: 'en-US',
+        region: 'US',
+      }),
+      signal: AbortSignal.timeout(8_000),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Google Map Tiles session failed (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as { session?: string };
+  if (!data.session) {
+    throw new Error('Google Map Tiles response missing session token.');
+  }
+  return data.session;
+}
+
+export async function geocodePlaceWithGoogle(
+  query: string,
+  apiKey: string
+): Promise<{ lon: number; lat: number; label: string } | null> {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const res = await fetch(
+    `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(trimmed)}&key=${encodeURIComponent(apiKey.trim())}`,
+    { signal: AbortSignal.timeout(8_000) }
+  );
+  if (!res.ok) {
+    throw new Error(`Google Geocoding failed (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as {
+    results?: Array<{ formatted_address?: string; geometry?: { location?: { lng: number; lat: number } } }>;
+  };
+  const first = data.results?.[0];
+  const loc = first?.geometry?.location;
+  if (!loc || !Number.isFinite(loc.lng) || !Number.isFinite(loc.lat)) return null;
+  return {
+    lon: loc.lng,
+    lat: loc.lat,
+    label: first?.formatted_address ?? trimmed,
+  };
+}
+
+function buildGoogleRasterStyle(apiKey: string, session: string): StyleSpecification {
+  return {
+    version: 8,
+    name: 'Google Maps Raster',
+    sources: {
+      'google-tiles': {
+        type: 'raster',
+        tiles: [
+          `https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${encodeURIComponent(session)}&key=${encodeURIComponent(apiKey.trim())}`,
+        ],
+        tileSize: 256,
+        attribution: '© Google Maps',
+      },
+    },
+    layers: [
+      {
+        id: 'google-raster-layer',
+        type: 'raster',
+        source: 'google-tiles',
+      },
+    ],
+  };
+}
+
 export function buildBasemapStyle(
   theme: ThemeId,
   config?: BasemapConfig
@@ -365,6 +451,14 @@ export function buildBasemapStyle(
   }
 
   const provider = config?.provider ?? 'osm-free';
+  if (provider === 'google-byo') {
+    const key = config?.apiKey?.trim() || getEmbeddedGoogleDemoKey();
+    const session = config?.googleSessionToken?.trim();
+    if (!key || !session) {
+      return buildMinimalArchitecturalStyle(theme);
+    }
+    return buildGoogleRasterStyle(key, session);
+  }
   if (provider === 'mapbox-byo') {
     const key = config?.apiKey?.trim();
     if (!key) {

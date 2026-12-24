@@ -3,7 +3,7 @@ export type ThemeId = 'paper' | 'slate' | 'blueprint';
 export type ColorMode = 'speed' | 'type';
 export type VehicleTypeCode = 0 | 1 | 2 | 3; // 0: car, 1: bus, 2: truck, 3: bike
 export type CameraPreset = 'hero' | 'street' | 'plan' | 'orbit';
-export type BasemapProvider = 'osm-free' | 'mapbox-byo' | 'custom-byo';
+export type BasemapProvider = 'osm-free' | 'google-byo' | 'mapbox-byo' | 'custom-byo';
 
 export const VEHICLE_TYPE_NAMES: readonly string[] = ['car', 'bus', 'truck', 'bike'] as const;
 
