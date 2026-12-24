@@ -149,17 +149,24 @@ export function computeScenarioDelta(baseline: ScenarioKpis, intervention: Scena
     if (!Number.isFinite(base) || Math.abs(base) < 1e-6) return 0;
     return ((next - base) / base) * 100;
   };
-  const exposureSymmetric =
-    Math.abs(baseline.warmupSec - intervention.warmupSec) < 1e-6 &&
-    Math.abs(baseline.haltingThresholdMps - intervention.haltingThresholdMps) < 1e-6 &&
-    Math.abs(baseline.freeFlowSpeedMps - intervention.freeFlowSpeedMps) < 1e-6 &&
-    baseline.totalSteps === intervention.totalSteps;
+  const asymmetryReasons: string[] = [];
+  if (Math.abs(baseline.warmupSec - intervention.warmupSec) >= 1e-6) asymmetryReasons.push('warmup');
+  if (Math.abs(baseline.haltingThresholdMps - intervention.haltingThresholdMps) >= 1e-6) {
+    asymmetryReasons.push('halting-threshold');
+  }
+  if (Math.abs(baseline.freeFlowSpeedMps - intervention.freeFlowSpeedMps) >= 1e-6) {
+    asymmetryReasons.push('free-flow');
+  }
+  if (baseline.totalSteps !== intervention.totalSteps) asymmetryReasons.push('steps');
 
   return {
     smsDeltaPct: pct(baseline.spaceMeanSpeedKmh, intervention.spaceMeanSpeedKmh),
     haltedDeltaPct: pct(baseline.haltedSharePct, intervention.haltedSharePct),
     delayDeltaPct: pct(baseline.meanDelaySec, intervention.meanDelaySec),
+    p50SpeedDeltaPct: pct(baseline.p50SpeedKmh, intervention.p50SpeedKmh),
     p90SpeedDeltaPct: pct(baseline.p90SpeedKmh, intervention.p90SpeedKmh),
-    exposureSymmetric,
+    btiDeltaPct: pct(baseline.bufferTimeIndex, intervention.bufferTimeIndex),
+    exposureSymmetric: asymmetryReasons.length === 0,
+    asymmetryReasons,
   };
 }

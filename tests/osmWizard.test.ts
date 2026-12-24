@@ -97,6 +97,9 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(paired.baseline.manifest.freeFlowSpeedMps).toBeCloseTo(13.89, 2);
     expect(paired.intervention!.manifest.freeFlowSpeedMps).toBeCloseTo(13.89, 2);
     expect(delta.exposureSymmetric).toBe(true);
+    expect(delta.asymmetryReasons).toEqual([]);
+    expect(Number.isFinite(delta.p50SpeedDeltaPct)).toBe(true);
+    expect(Number.isFinite(delta.btiDeltaPct)).toBe(true);
     expect(delta.smsDeltaPct).toBeGreaterThan(0);
   });
 

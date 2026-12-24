@@ -38,8 +38,11 @@ export interface ScenarioDelta {
   smsDeltaPct: number;
   haltedDeltaPct: number;
   delayDeltaPct: number;
+  p50SpeedDeltaPct: number;
   p90SpeedDeltaPct: number;
+  btiDeltaPct: number;
   exposureSymmetric: boolean;
+  asymmetryReasons: string[];
 }
 
 export interface SumoVizManifest {

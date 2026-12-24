@@ -80,6 +80,8 @@ export interface AppShellCallbacks {
   onWizardOpenColab: () => void;
   onFilesSelected: (files: File[]) => void;
   onFileSlotSelected: (slot: 'A' | 'B', files: File[]) => void;
+  onSwapArms: () => void;
+  onClearArmB: () => void;
   onCancelLoad: () => void;
   onSaveBasemapConfig: (cfg: BasemapConfig) => void;
   onClearByoKey: () => void;
@@ -164,6 +166,7 @@ export class AppShell {
   private readonly compareColA: HTMLTableCellElement;
   private readonly compareColB: HTMLTableCellElement;
   private readonly compareBody: HTMLTableSectionElement;
+  private readonly compareGuardrails: HTMLDivElement;
   private readonly diagCoord: HTMLSpanElement;
   private readonly diagLod: HTMLSpanElement;
   private readonly diagFrameMs: HTMLSpanElement;
@@ -181,6 +184,8 @@ export class AppShell {
   private readonly fileInput: HTMLInputElement;
   private readonly slotASub: HTMLSpanElement;
   private readonly slotBSub: HTMLSpanElement;
+  private readonly swapArmsBtn: HTMLButtonElement;
+  private readonly clearArmBBtn: HTMLButtonElement;
   private readonly providerSelect: HTMLSelectElement;
   private readonly apiKeyGroup: HTMLDivElement;
   private readonly apiKeyInput: HTMLInputElement;
@@ -551,18 +556,23 @@ export class AppShell {
     haltGroup.append(haltLbl, this.haltingSelect);
 
     this.compareSection = el('div');
-    this.compareSection.appendChild(el('h3', 'section-label', 'Setup Comparison'));
+    this.compareSection.appendChild(el('h3', 'section-label', 'A/B Experiment Scorecard (B vs. A)'));
     const cmpTable = el('table', 'compare-table mono');
     const thead = el('thead');
     const hRow = el('tr');
     hRow.appendChild(el('th', undefined, 'Metric'));
-    this.compareColA = el('th', undefined, 'A');
-    this.compareColB = el('th', undefined, 'B');
+    this.compareColA = el('th', undefined, 'Control (A)');
+    this.compareColB = el('th', undefined, 'Exp (B)');
     hRow.append(this.compareColA, this.compareColB, el('th', undefined, 'Δ'));
     thead.appendChild(hRow);
     this.compareBody = el('tbody');
     cmpTable.append(thead, this.compareBody);
-    this.compareSection.appendChild(cmpTable);
+    this.compareGuardrails = el('div', 'kpi-sub mono');
+    this.compareGuardrails.style.marginTop = '8px';
+    this.compareGuardrails.style.display = 'flex';
+    this.compareGuardrails.style.flexDirection = 'column';
+    this.compareGuardrails.style.gap = '3px';
+    this.compareSection.append(cmpTable, this.compareGuardrails);
 
     const diagSection = el('div');
     diagSection.appendChild(el('h3', 'section-label', 'Diagnostics'));
@@ -665,7 +675,7 @@ export class AppShell {
       }
     });
 
-    // Dedicated Setup A / Setup B compare pickers
+    // Dedicated Control (Arm A) / Experiment (Arm B) A/B pickers
     const slotsGrid = el('div', 'compare-slots');
     const makeSlotCard = (slot: 'A' | 'B', title: string, defaultSub: string) => {
       const card = el('div', 'slot-card');
@@ -681,18 +691,34 @@ export class AppShell {
         }
         input.value = '';
       });
-      const btn = el('button', 'btn btn-outline', slot === 'A' ? 'Load Setup A' : 'Add Setup B');
+      const btn = el('button', 'btn btn-outline', slot === 'A' ? 'Load Control (A)' : 'Load Experiment (B)');
       btn.id = `btn-slot-${slot.toLowerCase()}`;
       btn.type = 'button';
       btn.addEventListener('click', () => input.click());
       card.append(el('span', 'slot-card-title', title), sub, btn, input);
       return { card, sub };
     };
-    const slotA = makeSlotCard('A', 'Setup A', 'Any .sumoviz or .net + .fcd');
-    const slotB = makeSlotCard('B', 'Setup B (Compare)', 'Optional second setup');
+    const slotA = makeSlotCard('A', 'Control (Arm A)', 'Any .sumoviz or .net + .fcd');
+    const slotB = makeSlotCard('B', 'Experiment (Arm B)', 'Optional comparison run');
     this.slotASub = slotA.sub;
     this.slotBSub = slotB.sub;
     slotsGrid.append(slotA.card, slotB.card);
+
+    const armActions = el('div');
+    armActions.style.display = 'flex';
+    armActions.style.gap = '8px';
+    armActions.style.justifyContent = 'flex-end';
+    this.swapArmsBtn = el('button', 'btn btn-outline', 'Swap A ↔ B');
+    this.swapArmsBtn.id = 'btn-swap-arms';
+    this.swapArmsBtn.type = 'button';
+    this.swapArmsBtn.disabled = true;
+    this.swapArmsBtn.addEventListener('click', () => this.cb.onSwapArms());
+    this.clearArmBBtn = el('button', 'btn btn-outline', 'Clear B');
+    this.clearArmBBtn.id = 'btn-clear-arm-b';
+    this.clearArmBBtn.type = 'button';
+    this.clearArmBBtn.disabled = true;
+    this.clearArmBBtn.addEventListener('click', () => this.cb.onClearArmB());
+    armActions.append(this.swapArmsBtn, this.clearArmBBtn);
 
     this.progressBox = el('div', 'progress-box');
     this.progressBox.hidden = true;
@@ -727,8 +753,8 @@ export class AppShell {
     realNycCard.id = 'btn-load-real-nyc';
     realNycCard.type = 'button';
     realNycCard.append(
-      el('span', 'demo-card-title', 'Midtown NYC (Real OSM)'),
-      el('span', 'demo-card-sub', '180 lanes · Fixed-Time vs. Actuated · 287 KB')
+      el('span', 'demo-card-title', 'Midtown NYC (Real OSM · A/B)'),
+      el('span', 'demo-card-sub', '180 lanes · Control (A) vs. Exp (B) · 287 KB')
     );
     realNycCard.addEventListener('click', () => {
       this.cb.onLoadRealNycSample();
@@ -746,7 +772,7 @@ export class AppShell {
     });
     demoGrid.append(realNycCard, realSumoCard);
 
-    tabFiles.append(dropzone, slotsGrid, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
+    tabFiles.append(dropzone, slotsGrid, armActions, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
     this.loadTabPanels.set('files', tabFiles);
 
     // Tab 2: Heavy Runs (Local CLI for NDA + Google Colab)
@@ -1196,9 +1222,9 @@ export class AppShell {
     abRow.style.fontSize = '11px';
     this.wizardAbCheck = el('input');
     this.wizardAbCheck.type = 'checkbox';
-    this.wizardAbCheck.checked = true;
+    this.wizardAbCheck.checked = false;
     this.wizardAbCheck.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
-    abRow.append(this.wizardAbCheck, document.createTextNode('Generate pair (Fixed-Time vs. Actuated)'));
+    abRow.append(this.wizardAbCheck, document.createTextNode('Export A/B pair (Control vs. Experiment)'));
 
     const cmdGroup = el('div', 'field-group');
     cmdGroup.appendChild(el('span', 'field-label', 'CLI Command (paste in terminal or Colab)'));
@@ -1347,7 +1373,12 @@ export class AppShell {
 
   setSlotLabels(subA: string, subB?: string): void {
     this.slotASub.textContent = subA;
-    this.slotBSub.textContent = subB ?? 'Optional second setup';
+    this.slotASub.title = subA;
+    this.slotBSub.textContent = subB ?? 'Optional comparison run';
+    this.slotBSub.title = subB ?? '';
+    const hasB = Boolean(subB);
+    this.swapArmsBtn.disabled = !hasB;
+    this.clearArmBBtn.disabled = !hasB;
   }
 
   setScenarioMeta(
@@ -1357,8 +1388,8 @@ export class AppShell {
     variant: 'baseline' | 'intervention',
     delta?: ScenarioDelta,
     seedCount = 1,
-    labelA = 'Setup A',
-    labelB = 'Setup B'
+    labelA = 'Control (A)',
+    labelB = 'Exp (B)'
   ): void {
     this.labelA = labelA;
     this.labelB = labelB;
@@ -1370,8 +1401,8 @@ export class AppShell {
     this.btnIntervention.textContent = labelB;
     this.btnBaseline.setAttribute('aria-pressed', variant === 'baseline' ? 'true' : 'false');
     this.btnIntervention.setAttribute('aria-pressed', variant === 'intervention' ? 'true' : 'false');
-    this.compareColA.textContent = labelA.slice(0, 10);
-    this.compareColB.textContent = labelB.slice(0, 10);
+    this.compareColA.textContent = labelA;
+    this.compareColB.textContent = labelB;
 
     if (hasPair && delta) {
       this.deltaPill.hidden = false;
@@ -1466,35 +1497,46 @@ export class AppShell {
     this.diagTeleports.textContent = `${kpis.teleportJumps}${state.subsampled ? ' (sub)' : ''}`;
 
     if (state.baselineKpis && state.interventionKpis && state.delta) {
+      const a = state.baselineKpis;
+      const b = state.interventionKpis;
+      const d = state.delta;
+      const fmtDelta = (val: number) => `${val >= 0 ? '+' : ''}${val.toFixed(0)}%`;
+      const peakDelta = a.peakActiveVehicles > 0 ? ((b.peakActiveVehicles - a.peakActiveVehicles) / a.peakActiveVehicles) * 100 : 0;
+
       this.compareSection.style.display = 'block';
       while (this.compareBody.firstChild) this.compareBody.removeChild(this.compareBody.firstChild);
       const rows: [string, string, string, string][] = [
-        [
-          'SMS (km/h)',
-          state.baselineKpis.spaceMeanSpeedKmh.toFixed(1),
-          state.interventionKpis.spaceMeanSpeedKmh.toFixed(1),
-          `${state.delta.smsDeltaPct >= 0 ? '+' : ''}${state.delta.smsDeltaPct.toFixed(0)}%`,
-        ],
-        [
-          'Halted (%)',
-          state.baselineKpis.haltedSharePct.toFixed(1),
-          state.interventionKpis.haltedSharePct.toFixed(1),
-          `${state.delta.haltedDeltaPct >= 0 ? '+' : ''}${state.delta.haltedDeltaPct.toFixed(0)}%`,
-        ],
-        [
-          'Delay (s)',
-          state.baselineKpis.meanDelaySec.toFixed(1),
-          state.interventionKpis.meanDelaySec.toFixed(1),
-          `${state.delta.delayDeltaPct >= 0 ? '+' : ''}${state.delta.delayDeltaPct.toFixed(0)}%`,
-        ],
+        ['SMS (km/h)', a.spaceMeanSpeedKmh.toFixed(1), b.spaceMeanSpeedKmh.toFixed(1), fmtDelta(d.smsDeltaPct)],
+        ['P50 Speed', a.p50SpeedKmh.toFixed(1), b.p50SpeedKmh.toFixed(1), fmtDelta(d.p50SpeedDeltaPct)],
+        ['P90 Speed', a.p90SpeedKmh.toFixed(1), b.p90SpeedKmh.toFixed(1), fmtDelta(d.p90SpeedDeltaPct)],
+        ['Halted (%)', a.haltedSharePct.toFixed(1), b.haltedSharePct.toFixed(1), fmtDelta(d.haltedDeltaPct)],
+        ['Delay (s)', a.meanDelaySec.toFixed(1), b.meanDelaySec.toFixed(1), fmtDelta(d.delayDeltaPct)],
+        ['BTI (%)', (a.bufferTimeIndex * 100).toFixed(0), (b.bufferTimeIndex * 100).toFixed(0), fmtDelta(d.btiDeltaPct)],
+        ['Peak Veh', String(a.peakActiveVehicles), String(b.peakActiveVehicles), fmtDelta(peakDelta)],
       ];
       for (const vals of rows) {
         const tr = el('tr');
         for (const v of vals) tr.appendChild(el('td', undefined, v));
         this.compareBody.appendChild(tr);
       }
-      this.compareColA.title = this.labelA;
-      this.compareColB.title = this.labelB;
+
+      while (this.compareGuardrails.firstChild) {
+        this.compareGuardrails.removeChild(this.compareGuardrails.firstChild);
+      }
+      const expText = d.exposureSymmetric
+        ? 'Exposure: Symmetric'
+        : `Exposure: Asymmetric (${d.asymmetryReasons.join(', ')})`;
+      const expLine = el('div', d.exposureSymmetric ? undefined : 'compare-warn', expText);
+      const minSeeds = Math.min(a.seedCount, b.seedCount);
+      const seedLine = el(
+        'div',
+        undefined,
+        minSeeds <= 1 ? 'Replicates: n=1 seed (observational · no CI)' : `Replicates: n=${minSeeds} seeds`
+      );
+      const tpLine = el('div', undefined, `Teleports: A=${a.teleportJumps} · B=${b.teleportJumps}`);
+      this.compareGuardrails.append(expLine, seedLine, tpLine);
+      this.compareColA.title = this.slotASub.title || this.labelA;
+      this.compareColB.title = this.slotBSub.title || this.labelB;
     } else {
       this.compareSection.style.display = 'none';
     }

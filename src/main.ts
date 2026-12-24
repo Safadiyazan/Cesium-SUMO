@@ -122,6 +122,8 @@ class SumoLensApp {
         onWizardOpenColab: () => void this.openWizardInColab(),
         onFilesSelected: (files) => this.handleFiles(files),
         onFileSlotSelected: (slot, files) => this.handleFiles(files, slot),
+        onSwapArms: () => this.swapArms(),
+        onClearArmB: () => this.clearArmB(),
         onCancelLoad: () => this.cancelActiveWorker(),
         onSaveBasemapConfig: (cfg) => this.applyBasemapConfig(cfg),
         onClearByoKey: () => {
@@ -174,14 +176,31 @@ class SumoLensApp {
     this.startLoop();
   }
 
-  private deriveLabel(tag: string | undefined, fallback: string): string {
-    if (!tag) return fallback;
-    if (/fixed/i.test(tag)) return 'Fixed-Time';
-    if (/actuated/i.test(tag)) return 'Actuated';
-    if (/priority|tsp/i.test(tag)) return 'Priority';
-    if (/green/i.test(tag)) return 'Green Wave';
-    const short = tag.split('·')[0].trim();
-    return short.length > 0 && short.length <= 14 ? short : fallback;
+  private deriveLabel(_tag: string | undefined, fallback: string): string {
+    return fallback;
+  }
+
+  private swapArms(): void {
+    if (!this.pair.intervention) return;
+    const swapped: ScenarioPair = {
+      ...this.pair,
+      baseline: this.pair.intervention,
+      intervention: this.pair.baseline,
+    };
+    this.applyScenarioPair(swapped, false);
+    this.shell.showNotice('Swapped Control (A) ↔ Experiment (B).');
+  }
+
+  private clearArmB(): void {
+    if (!this.pair.intervention) return;
+    const single: ScenarioPair = {
+      ...this.pair,
+      id: 'local-upload',
+      subtitle: `${this.pair.baseline.frameCount} frames · single run`,
+      intervention: undefined,
+    };
+    this.applyScenarioPair(single, false);
+    this.shell.showNotice('Cleared Experiment (B) — showing Control (A) only.');
   }
 
   private bindGlobalEvents(): void {
@@ -318,8 +337,8 @@ class SumoLensApp {
     this.shell.setTheme(targetTheme);
     this.scene.setTheme(targetTheme);
 
-    this.labelA = this.deriveLabel(pair.baseline.manifest.scenarioTag, 'Setup A');
-    this.labelB = this.deriveLabel(pair.intervention?.manifest.scenarioTag, 'Setup B');
+    this.labelA = this.deriveLabel(pair.baseline.manifest.scenarioTag, 'Control (A)');
+    this.labelB = this.deriveLabel(pair.intervention?.manifest.scenarioTag, 'Exp (B)');
     this.shell.setSlotLabels(
       pair.baseline.manifest.scenarioTag || pair.baseline.manifest.name,
       pair.intervention ? (pair.intervention.manifest.scenarioTag || pair.intervention.manifest.name) : undefined
@@ -415,7 +434,7 @@ class SumoLensApp {
       const pair: ScenarioPair = {
         id: 'nyc-real-osm',
         label: 'Midtown NYC — Real OSM SUMO 1.18',
-        subtitle: '180 lanes · Fixed-Time vs. Actuated · 0 col',
+        subtitle: '180 lanes · Control (A) vs. Exp (B) · 0 col',
         defaultTheme: 'paper',
         baseline: paired.baseline,
         intervention: paired.intervention,
