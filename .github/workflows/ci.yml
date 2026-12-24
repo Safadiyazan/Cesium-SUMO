@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Syntax-check local CLI converter
+        run: python3 -m py_compile tools/sumo_to_sumoviz.py
+
+      - name: Validate Colab notebook JSON and Python cells
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          nb = json.loads(Path("colab/sumo_runner.ipynb").read_text(encoding="utf-8"))
+          assert nb.get("nbformat") == 4, f"Expected nbformat 4, got {nb.get('nbformat')}"
+          assert isinstance(nb.get("cells"), list) and len(nb["cells"]) >= 5
+          ids = set()
+          for idx, cell in enumerate(nb["cells"]):
+              cid = cell.get("id")
+              assert cid and cid not in ids, f"Missing or duplicate cell id at index {idx}: {cid}"
+              ids.add(cid)
+              src = "".join(cell.get("source", []))
+              if cell.get("cell_type") == "code":
+                  compile(src, f"colab/sumo_runner.ipynb#cell_{idx}", "exec")
+          print(f"Notebook validated: {len(nb['cells'])} cells OK")
+          PY
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build

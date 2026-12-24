@@ -1,0 +1,733 @@
+import type { Layer } from '@deck.gl/core';
+import { PathLayer, ScatterplotLayer } from '@deck.gl/layers';
+import { MapboxOverlay } from '@deck.gl/mapbox';
+import { SimpleMeshLayer, type SimpleMeshLayerProps } from '@deck.gl/mesh-layers';
+import maplibregl, { type ErrorEvent as MapErrorEvent, type IControl } from 'maplibre-gl';
+import type { InterpolatedVehicle } from '../core/interpolator';
+import { metersToLonLat } from '../core/sumoviz';
+import type {
+  CameraPreset,
+  ColorMode,
+  CoordMode,
+  SumoVizBundle,
+  ThemeId,
+  VehicleTypeCode,
+} from '../core/types';
+import {
+  buildBasemapStyle,
+  createBlueprintStyle,
+  sanitizeErrorMessage,
+  type BasemapConfig,
+} from './basemapAdapter';
+import { getVehicleClassRgb, sampleSpeedColorRgb, THEME_META } from './palettes';
+import { VEHICLE_DOT_RADIUS, VEHICLE_MESHES } from './vehicleMeshes';
+
+export type LodMode = '3d' | 'dots';
+export type NoticeLevel = 'info' | 'warning' | 'error';
+
+export interface SceneControllerOptions {
+  container: HTMLElement;
+  theme?: ThemeId;
+  colorMode?: ColorMode;
+  basemapConfig?: BasemapConfig;
+  onNotice?: (message: string, level: NoticeLevel) => void;
+  onContextLost?: (lost: boolean) => void;
+  onCameraChange?: (state: {
+    zoom: number;
+    pitch: number;
+    bearing: number;
+    lod: LodMode;
+  }) => void;
+}
+
+interface PositionedVehicle {
+  vehId: number;
+  lon: number;
+  lat: number;
+  headingDeg: number;
+  speedRatio: number;
+  vType: VehicleTypeCode;
+}
+
+interface LanePathDatum {
+  path: [number, number, number][];
+  width: number;
+}
+
+interface GridLineDatum {
+  path: [number, number, number][];
+  major: boolean;
+}
+
+interface MeterBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const LOD_ENTER_3D_ZOOM = 15.5;
+const LOD_EXIT_3D_ZOOM = 15.0;
+const TILE_ERROR_THRESHOLD = 6;
+const TILE_ERROR_WINDOW_MS = 8000;
+const FRAME_WINDOW_SIZE = 60;
+const ORBIT_DEG_PER_SEC = 7.5;
+const VEHICLE_TYPE_CODES: readonly VehicleTypeCode[] = [0, 1, 2, 3];
+
+export class SceneController {
+  private readonly map: maplibregl.Map;
+  private readonly overlay: MapboxOverlay;
+  private readonly onNotice?: (message: string, level: NoticeLevel) => void;
+  private readonly onContextLost?: (lost: boolean) => void;
+  private readonly onCameraChange?: (state: {
+    zoom: number;
+    pitch: number;
+    bearing: number;
+    lod: LodMode;
+  }) => void;
+
+  private theme: ThemeId;
+  private colorMode: ColorMode;
+  private basemapConfig: BasemapConfig;
+  private coordMode: CoordMode = 'wgs84';
+  private anchorLon = 0;
+  private anchorLat = 0;
+  private freeFlowSpeedMps = 13.89;
+  private boundsMeters: MeterBounds = { minX: -250, maxX: 250, minY: -250, maxY: 250 };
+
+  private currentLod: LodMode = '3d';
+  private vehicles: InterpolatedVehicle[] = [];
+  private frameSeq = 0;
+
+  private lanePaths: LanePathDatum[] = [];
+  private gridLines: GridLineDatum[] = [];
+  private staticLayers: Layer[] = [];
+
+  private readonly frameDeltasMs: number[] = [];
+  private lastFrameTimestamp = 0;
+
+  private tileErrorTimes: number[] = [];
+  private circuitTripped = false;
+  private orbitRafId: number | null = null;
+  private lastOrbitTs = 0;
+  private destroyed = false;
+
+  private readonly handleMapErrorBound: (ev: MapErrorEvent) => void;
+  private readonly handleCameraBound: () => void;
+  private readonly handleUserInteractBound: () => void;
+  private readonly handleContextLostBound: (ev: Event) => void;
+  private readonly handleContextRestoredBound: () => void;
+
+  constructor(options: SceneControllerOptions) {
+    this.theme = options.theme ?? 'paper';
+    this.colorMode = options.colorMode ?? 'speed';
+    this.basemapConfig = options.basemapConfig ?? { provider: 'osm-free' };
+    this.onNotice = options.onNotice;
+    this.onContextLost = options.onContextLost;
+    this.onCameraChange = options.onCameraChange;
+
+    this.map = new maplibregl.Map({
+      container: options.container,
+      style: buildBasemapStyle(this.theme, this.basemapConfig),
+      center: [0, 0],
+      zoom: 16.2,
+      pitch: 56,
+      bearing: -28,
+      maxPitch: 75,
+      attributionControl: false,
+      canvasContextAttributes: {
+        preserveDrawingBuffer: true,
+        antialias: true,
+      },
+    });
+
+    this.overlay = new MapboxOverlay({
+      interleaved: true,
+      layers: [],
+    });
+    this.map.addControl(this.overlay as unknown as IControl);
+
+    this.currentLod = this.map.getZoom() >= LOD_ENTER_3D_ZOOM ? '3d' : 'dots';
+
+    this.handleMapErrorBound = (ev) => this.handleMapError(ev);
+    this.handleCameraBound = () => this.handleCameraMove();
+    this.handleUserInteractBound = () => this.stopOrbit();
+    this.handleContextLostBound = (ev) => {
+      ev.preventDefault();
+      this.stopOrbit();
+      this.onContextLost?.(true);
+      this.onNotice?.('WebGL context lost — rendering paused until restored.', 'error');
+    };
+    this.handleContextRestoredBound = () => {
+      this.onContextLost?.(false);
+      this.onNotice?.('WebGL context restored.', 'info');
+      this.rebuildStaticLayers();
+      this.pushLayers();
+      this.map.triggerRepaint();
+    };
+
+    this.map.on('error', this.handleMapErrorBound);
+    this.map.on('zoom', this.handleCameraBound);
+    this.map.on('move', this.handleCameraBound);
+    this.map.on('dragstart', this.handleUserInteractBound);
+    this.map.on('wheel', this.handleUserInteractBound);
+    this.map.on('touchstart', this.handleUserInteractBound);
+    this.map.on('rotatestart', this.handleUserInteractBound);
+
+    const canvas = this.map.getCanvas();
+    canvas.addEventListener('webglcontextlost', this.handleContextLostBound, false);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
+  }
+
+  setTheme(theme: ThemeId): void {
+    if (this.destroyed) return;
+    const changed = theme !== this.theme || this.circuitTripped;
+    this.theme = theme;
+    if (theme !== 'blueprint') {
+      this.circuitTripped = false;
+      this.tileErrorTimes = [];
+    }
+    if (changed) {
+      this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
+    }
+    this.rebuildStaticLayers();
+    this.pushLayers();
+  }
+
+  setColorMode(colorMode: ColorMode): void {
+    if (this.destroyed || this.colorMode === colorMode) return;
+    this.colorMode = colorMode;
+    this.pushLayers();
+  }
+
+  setBasemapConfig(config: BasemapConfig): void {
+    if (this.destroyed) return;
+    this.basemapConfig = { ...config };
+    this.circuitTripped = false;
+    this.tileErrorTimes = [];
+    if (this.theme !== 'blueprint') {
+      this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
+    }
+    this.rebuildStaticLayers();
+    this.pushLayers();
+  }
+
+  loadBundle(bundle: SumoVizBundle, fitCamera = true): void {
+    if (this.destroyed) return;
+    this.coordMode = bundle.manifest.coordMode;
+    // Map local_xy onto the (0, 0) equator anchor so meter projection & Blueprint grid share one code path
+    if (this.coordMode === 'local_xy') {
+      this.anchorLon = 0;
+      this.anchorLat = 0;
+    } else {
+      this.anchorLon = bundle.manifest.originLon;
+      this.anchorLat = bundle.manifest.originLat;
+    }
+    this.freeFlowSpeedMps =
+      Number.isFinite(bundle.manifest.freeFlowSpeedMps) && bundle.manifest.freeFlowSpeedMps > 0
+        ? bundle.manifest.freeFlowSpeedMps
+        : 13.89;
+
+    this.boundsMeters = this.computeMeterBounds(bundle);
+    this.lanePaths = this.buildLanePathData(bundle);
+    this.gridLines = this.buildGridLineData(this.boundsMeters);
+    this.vehicles = [];
+    this.frameSeq++;
+
+    this.rebuildStaticLayers();
+    this.pushLayers();
+
+    if (fitCamera) {
+      this.setCameraPreset('hero');
+    }
+  }
+
+  renderVehicles(vehicles: InterpolatedVehicle[]): void {
+    if (this.destroyed) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.lastFrameTimestamp > 0) {
+      const delta = now - this.lastFrameTimestamp;
+      if (delta > 0 && delta < 1000) {
+        this.frameDeltasMs.push(delta);
+        if (this.frameDeltasMs.length > FRAME_WINDOW_SIZE) {
+          this.frameDeltasMs.shift();
+        }
+      }
+    }
+    this.lastFrameTimestamp = now;
+
+    this.vehicles = vehicles;
+    this.frameSeq++;
+    this.pushLayers();
+  }
+
+  setCameraPreset(preset: CameraPreset): void {
+    if (this.destroyed) return;
+    if (preset !== 'orbit') {
+      this.stopOrbit();
+    }
+
+    const cx = (this.boundsMeters.minX + this.boundsMeters.maxX) / 2;
+    const cy = (this.boundsMeters.minY + this.boundsMeters.maxY) / 2;
+    const center = metersToLonLat(cx, cy, this.anchorLon, this.anchorLat);
+    const fitZoom = this.estimateFitZoom(this.boundsMeters);
+
+    if (preset === 'hero') {
+      this.map.easeTo({
+        center,
+        zoom: fitZoom,
+        pitch: 56,
+        bearing: -28,
+        duration: 650,
+      });
+    } else if (preset === 'street') {
+      this.map.easeTo({
+        center,
+        zoom: Math.min(18.5, fitZoom + 1.25),
+        pitch: 70,
+        bearing: 32,
+        duration: 650,
+      });
+    } else if (preset === 'plan') {
+      this.map.easeTo({
+        center,
+        zoom: Math.max(13, fitZoom - 0.3),
+        pitch: 0,
+        bearing: 0,
+        duration: 550,
+      });
+    } else if (preset === 'orbit') {
+      this.map.easeTo({
+        center,
+        zoom: fitZoom,
+        pitch: 52,
+        duration: 450,
+      });
+      this.startOrbit();
+    }
+  }
+
+  resetView(): void {
+    this.setCameraPreset('hero');
+  }
+
+  startOrbit(): void {
+    if (this.destroyed || this.orbitRafId !== null) return;
+    this.lastOrbitTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (now: number) => {
+      if (this.destroyed || this.orbitRafId === null) return;
+      const dtSec = Math.max(0, Math.min(0.1, (now - this.lastOrbitTs) / 1000));
+      this.lastOrbitTs = now;
+      this.map.setBearing(this.map.getBearing() + ORBIT_DEG_PER_SEC * dtSec);
+      this.orbitRafId = requestAnimationFrame(tick);
+    };
+    this.orbitRafId = requestAnimationFrame(tick);
+  }
+
+  stopOrbit(): void {
+    if (this.orbitRafId !== null) {
+      cancelAnimationFrame(this.orbitRafId);
+      this.orbitRafId = null;
+    }
+  }
+
+  getCanvases(): HTMLCanvasElement[] {
+    const mapCanvas = this.map.getCanvas();
+    const overlayCanvas = this.overlay.getCanvas();
+    if (overlayCanvas && overlayCanvas !== mapCanvas) {
+      return [mapCanvas, overlayCanvas];
+    }
+    return [mapCanvas];
+  }
+
+  getCurrentLod(): LodMode {
+    return this.currentLod;
+  }
+
+  getZoom(): number {
+    return this.map.getZoom();
+  }
+
+  getP95FrameMs(): number {
+    if (this.frameDeltasMs.length === 0) return 0;
+    const sorted = [...this.frameDeltasMs].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1);
+    return sorted[Math.max(0, idx)];
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.stopOrbit();
+
+    const canvas = this.map.getCanvas();
+    canvas.removeEventListener('webglcontextlost', this.handleContextLostBound, false);
+    canvas.removeEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
+
+    this.map.off('error', this.handleMapErrorBound);
+    this.map.off('zoom', this.handleCameraBound);
+    this.map.off('move', this.handleCameraBound);
+    this.map.off('dragstart', this.handleUserInteractBound);
+    this.map.off('wheel', this.handleUserInteractBound);
+    this.map.off('touchstart', this.handleUserInteractBound);
+    this.map.off('rotatestart', this.handleUserInteractBound);
+
+    this.overlay.finalize();
+    this.map.remove();
+    this.vehicles = [];
+    this.staticLayers = [];
+  }
+
+  private handleCameraMove(): void {
+    if (this.destroyed) return;
+    const zoom = this.map.getZoom();
+    let lodChanged = false;
+    if (this.currentLod === 'dots' && zoom >= LOD_ENTER_3D_ZOOM) {
+      this.currentLod = '3d';
+      lodChanged = true;
+    } else if (this.currentLod === '3d' && zoom < LOD_EXIT_3D_ZOOM) {
+      this.currentLod = 'dots';
+      lodChanged = true;
+    }
+    if (lodChanged) {
+      this.pushLayers();
+    }
+    this.onCameraChange?.({
+      zoom,
+      pitch: this.map.getPitch(),
+      bearing: this.map.getBearing(),
+      lod: this.currentLod,
+    });
+  }
+
+  private handleMapError(ev: MapErrorEvent): void {
+    if (this.destroyed || this.circuitTripped || this.theme === 'blueprint') return;
+    const rawMsg = ev.error?.message ?? 'Tile request error';
+    const isTileOrNetwork =
+      Boolean((ev as { sourceId?: string }).sourceId) ||
+      /tile|fetch|network|failed to load|http|401|403|404|429|5\d\d|cors/i.test(rawMsg);
+
+    if (!isTileOrNetwork) return;
+
+    const now = Date.now();
+    this.tileErrorTimes = this.tileErrorTimes.filter((ts) => now - ts <= TILE_ERROR_WINDOW_MS);
+    this.tileErrorTimes.push(now);
+
+    if (this.tileErrorTimes.length >= TILE_ERROR_THRESHOLD) {
+      this.circuitTripped = true;
+      this.theme = 'blueprint';
+      this.map.setStyle(createBlueprintStyle());
+      this.rebuildStaticLayers();
+      this.pushLayers();
+      this.onNotice?.(
+        `Basemap tiles unreachable (${sanitizeErrorMessage(rawMsg)}) — switched to offline Blueprint drafting mode.`,
+        'warning'
+      );
+    }
+  }
+
+  private computeMeterBounds(bundle: SumoVizBundle): MeterBounds {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    const lanes = bundle.manifest.network?.lanes;
+    if (lanes && lanes.length > 0) {
+      for (const lane of lanes) {
+        const pts = lane.pts;
+        for (let i = 0; i + 1 < pts.length; i += 2) {
+          const x = pts[i];
+          const y = pts[i + 1];
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (!Number.isFinite(minX)) {
+      const n = bundle.dxMeters.length;
+      const step = Math.max(1, Math.floor(n / 4000));
+      for (let i = 0; i < n; i += step) {
+        const x = bundle.dxMeters[i];
+        const y = bundle.dyMeters[i];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+
+    if (!Number.isFinite(minX)) {
+      return { minX: -250, maxX: 250, minY: -250, maxY: 250 };
+    }
+
+    const spanX = Math.max(80, maxX - minX);
+    const spanY = Math.max(80, maxY - minY);
+    const padX = Math.max(30, spanX * 0.08);
+    const padY = Math.max(30, spanY * 0.08);
+    return {
+      minX: minX - padX,
+      maxX: maxX + padX,
+      minY: minY - padY,
+      maxY: maxY + padY,
+    };
+  }
+
+  private estimateFitZoom(bounds: MeterBounds): number {
+    const span = Math.max(120, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+    const container = this.map.getContainer();
+    const minPx = Math.max(320, Math.min(container.clientWidth || 960, container.clientHeight || 640));
+    const metersPerPixel = (span * 1.15) / minPx;
+    const cosLat = Math.max(0.15, Math.cos((this.anchorLat * Math.PI) / 180));
+    const worldMpp = (156543.03392 * cosLat) / metersPerPixel;
+    const zoom = Math.log2(worldMpp);
+    if (!Number.isFinite(zoom)) return 16.2;
+    return Math.max(13.0, Math.min(18.2, zoom));
+  }
+
+  private buildLanePathData(bundle: SumoVizBundle): LanePathDatum[] {
+    const lanes = bundle.manifest.network?.lanes;
+    if (!lanes || lanes.length === 0) return [];
+    const out: LanePathDatum[] = [];
+    for (const lane of lanes) {
+      const pts = lane.pts;
+      if (pts.length < 4) continue;
+      const path: [number, number, number][] = [];
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
+        path.push([lon, lat, 0.25]);
+      }
+      if (path.length >= 2) {
+        out.push({
+          path,
+          width: lane.width && Number.isFinite(lane.width) && lane.width > 0 ? lane.width : 3.6,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildGridLineData(bounds: MeterBounds): GridLineDatum[] {
+    const minorStep = 25;
+    const majorStep = 100;
+    const xStart = Math.floor(Math.min(bounds.minX, -300) / majorStep) * majorStep;
+    const xEnd = Math.ceil(Math.max(bounds.maxX, 300) / majorStep) * majorStep;
+    const yStart = Math.floor(Math.min(bounds.minY, -300) / majorStep) * majorStep;
+    const yEnd = Math.ceil(Math.max(bounds.maxY, 300) / majorStep) * majorStep;
+
+    // Guard against huge extents flooding PathLayer
+    const maxSpan = 2400;
+    const clampedXStart = Math.max(xStart, Math.floor((bounds.minX + bounds.maxX) / 2 - maxSpan / 2));
+    const clampedXEnd = Math.min(xEnd, Math.ceil((bounds.minX + bounds.maxX) / 2 + maxSpan / 2));
+    const clampedYStart = Math.max(yStart, Math.floor((bounds.minY + bounds.maxY) / 2 - maxSpan / 2));
+    const clampedYEnd = Math.min(yEnd, Math.ceil((bounds.minY + bounds.maxY) / 2 + maxSpan / 2));
+
+    const lines: GridLineDatum[] = [];
+    for (let x = clampedXStart; x <= clampedXEnd; x += minorStep) {
+      const p0 = metersToLonLat(x, clampedYStart, this.anchorLon, this.anchorLat);
+      const p1 = metersToLonLat(x, clampedYEnd, this.anchorLon, this.anchorLat);
+      lines.push({
+        path: [
+          [p0[0], p0[1], 0.08],
+          [p1[0], p1[1], 0.08],
+        ],
+        major: Math.abs(x % majorStep) < 1e-6,
+      });
+    }
+    for (let y = clampedYStart; y <= clampedYEnd; y += minorStep) {
+      const p0 = metersToLonLat(clampedXStart, y, this.anchorLon, this.anchorLat);
+      const p1 = metersToLonLat(clampedXEnd, y, this.anchorLon, this.anchorLat);
+      lines.push({
+        path: [
+          [p0[0], p0[1], 0.08],
+          [p1[0], p1[1], 0.08],
+        ],
+        major: Math.abs(y % majorStep) < 1e-6,
+      });
+    }
+    return lines;
+  }
+
+  private rebuildStaticLayers(): void {
+    const meta = THEME_META[this.theme];
+    const layers: Layer[] = [];
+
+    if ((this.theme === 'blueprint' || this.coordMode === 'local_xy') && this.gridLines.length > 0) {
+      layers.push(
+        new PathLayer<GridLineDatum>({
+          id: 'sumo-blueprint-grid',
+          data: this.gridLines,
+          getPath: (d) => d.path,
+          getColor: (d) => (d.major ? meta.gridMajorRgba : meta.gridMinorRgba),
+          getWidth: (d) => (d.major ? 1.5 : 0.75),
+          widthUnits: 'pixels',
+          pickable: false,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: { getColor: [this.theme] },
+        })
+      );
+    }
+
+    if (this.lanePaths.length > 0) {
+      layers.push(
+        new PathLayer<LanePathDatum>({
+          id: 'sumo-lane-casings',
+          data: this.lanePaths,
+          getPath: (d) => d.path,
+          getColor: meta.roadCasingRgba,
+          getWidth: (d) => d.width + 0.5,
+          widthUnits: 'meters',
+          capRounded: true,
+          jointRounded: true,
+          pickable: false,
+          updateTriggers: { getColor: [this.theme] },
+        }),
+        new PathLayer<LanePathDatum>({
+          id: 'sumo-lane-beds',
+          data: this.lanePaths,
+          getPath: (d) => d.path,
+          getColor: meta.roadRgba,
+          getWidth: (d) => d.width,
+          widthUnits: 'meters',
+          capRounded: true,
+          jointRounded: true,
+          pickable: false,
+          updateTriggers: { getColor: [this.theme] },
+        }),
+        new PathLayer<LanePathDatum>({
+          id: 'sumo-lane-dividers',
+          data: this.lanePaths,
+          getPath: (d) => d.path,
+          getColor: meta.laneDividerRgba,
+          getWidth: 0.14,
+          widthUnits: 'meters',
+          widthMinPixels: 0.5,
+          pickable: false,
+          updateTriggers: { getColor: [this.theme] },
+        })
+      );
+    }
+
+    this.staticLayers = layers;
+  }
+
+  private pushLayers(): void {
+    if (this.destroyed) return;
+    const meta = THEME_META[this.theme];
+    const layers: Layer[] = [...this.staticLayers];
+
+    const positioned: PositionedVehicle[] = new Array(this.vehicles.length);
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      const [lon, lat] = metersToLonLat(v.dx, v.dy, this.anchorLon, this.anchorLat);
+      positioned[i] = {
+        vehId: v.vehId,
+        lon,
+        lat,
+        headingDeg: v.headingDeg,
+        speedRatio: this.freeFlowSpeedMps > 0 ? v.speedMps / this.freeFlowSpeedMps : 0,
+        vType: v.vType,
+      };
+    }
+
+    const resolveColor = (d: PositionedVehicle): [number, number, number] =>
+      this.colorMode === 'speed'
+        ? sampleSpeedColorRgb(d.speedRatio, this.theme)
+        : getVehicleClassRgb(d.vType, this.theme);
+
+    if (this.currentLod === '3d') {
+      if (positioned.length > 0) {
+        layers.push(
+          new ScatterplotLayer<PositionedVehicle>({
+            id: 'sumo-vehicle-shadows',
+            data: positioned,
+            getPosition: (d) => [d.lon, d.lat, 0.35],
+            getRadius: (d) => VEHICLE_DOT_RADIUS[d.vType] * 1.18,
+            radiusUnits: 'meters',
+            getFillColor: meta.shadowRgba,
+            stroked: false,
+            filled: true,
+            pickable: false,
+            parameters: { depthWriteEnabled: false },
+            updateTriggers: {
+              getPosition: [this.frameSeq],
+              getRadius: [this.frameSeq],
+              getFillColor: [this.theme],
+            },
+          })
+        );
+      }
+
+      const buckets: Record<VehicleTypeCode, PositionedVehicle[]> = {
+        0: [],
+        1: [],
+        2: [],
+        3: [],
+      };
+      for (const p of positioned) {
+        buckets[p.vType].push(p);
+      }
+
+      const meshMaterial = {
+        ambient: 0.55,
+        diffuse: 0.65,
+        shininess: 24,
+        specularColor: (meta.isDark ? [42, 42, 42] : [28, 28, 28]) as [number, number, number],
+      };
+
+      for (const code of VEHICLE_TYPE_CODES) {
+        layers.push(
+          new SimpleMeshLayer<PositionedVehicle>({
+            id: `sumo-vehicles-${code}`,
+            data: buckets[code],
+            // luma.gl Geometry wraps bare Uint16Array indices at runtime; SimpleMeshLayer's TS Mesh type expects MeshAttribute
+            mesh: VEHICLE_MESHES[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
+            sizeScale: 1,
+            getPosition: (d) => [d.lon, d.lat, 0.4],
+            getOrientation: (d) => [0, -d.headingDeg, 0],
+            getColor: resolveColor,
+            material: meshMaterial,
+            pickable: false,
+            updateTriggers: {
+              getPosition: [this.frameSeq],
+              getOrientation: [this.frameSeq],
+              getColor: [this.frameSeq, this.theme, this.colorMode],
+            },
+          })
+        );
+      }
+    } else if (positioned.length > 0) {
+      layers.push(
+        new ScatterplotLayer<PositionedVehicle>({
+          id: 'sumo-vehicle-dots',
+          data: positioned,
+          getPosition: (d) => [d.lon, d.lat, 0.45],
+          getRadius: (d) => VEHICLE_DOT_RADIUS[d.vType],
+          radiusUnits: 'meters',
+          radiusMinPixels: 2.5,
+          radiusMaxPixels: 14,
+          getFillColor: resolveColor,
+          getLineColor: meta.dotStrokeRgba,
+          getLineWidth: 1.25,
+          lineWidthUnits: 'pixels',
+          stroked: true,
+          filled: true,
+          pickable: false,
+          updateTriggers: {
+            getPosition: [this.frameSeq],
+            getRadius: [this.frameSeq],
+            getFillColor: [this.frameSeq, this.theme, this.colorMode],
+            getLineColor: [this.theme],
+          },
+        })
+      );
+    }
+
+    this.overlay.setProps({ layers });
+  }
+}
