@@ -74,6 +74,7 @@ export interface AppShellCallbacks {
   onLoadRealNycSample: () => void;
   onWizardToggle: (open: boolean) => void;
   onWizardCityPreset: (cityId: string) => void;
+  onWizardSearchPlace: (query: string) => void;
   onWizardChange: (draft: WizardDraft) => void;
   onWizardCopyCli: () => void;
   onWizardDownloadRecipe: () => void;
@@ -1074,6 +1075,35 @@ export class AppShell {
 
     const wizBody = el('div', 'drawer-body');
 
+    const searchGroup = el('div', 'field-group');
+    const searchLbl = el('label', 'field-label', 'Search Place (Google Geocoding)');
+    searchLbl.htmlFor = 'input-wizard-search';
+    const searchRow = el('div');
+    searchRow.style.display = 'flex';
+    searchRow.style.gap = '6px';
+    const searchInput = el('input', 'text-input');
+    searchInput.id = 'input-wizard-search';
+    searchInput.type = 'search';
+    searchInput.placeholder = 'e.g. Azrieli Center, Tel Aviv';
+    searchInput.style.flex = '1';
+    searchInput.style.minWidth = '0';
+    const searchBtn = el('button', 'btn btn-outline', 'Go');
+    searchBtn.id = 'btn-wizard-search';
+    searchBtn.type = 'button';
+    const runSearch = () => {
+      const q = searchInput.value.trim();
+      if (q) this.cb.onWizardSearchPlace(q);
+    };
+    searchBtn.addEventListener('click', runSearch);
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runSearch();
+      }
+    });
+    searchRow.append(searchInput, searchBtn);
+    searchGroup.append(searchLbl, searchRow);
+
     const cityGroup = el('div', 'field-group');
     const cityLbl = el('label', 'field-label', 'Jump to City');
     cityLbl.htmlFor = 'select-wizard-city';
@@ -1260,6 +1290,7 @@ export class AppShell {
     wizBtns.append(copyBtn, secondaryRow);
 
     wizBody.append(
+      searchGroup,
       cityGroup,
       sizeGroup,
       wizNameGroup,

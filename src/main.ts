@@ -22,6 +22,7 @@ import {
 import {
   clearByoKey,
   createGoogleTileSession,
+  geocodePlaceWithGoogle,
   getEmbeddedGoogleDemoKey,
   loadBasemapConfig,
   sanitizeErrorMessage,
@@ -118,6 +119,7 @@ class SumoLensApp {
         onLoadRealNycSample: () => void this.loadRealNycSample(true),
         onWizardToggle: (open) => this.handleWizardToggle(open),
         onWizardCityPreset: (cityId) => this.handleWizardCityPreset(cityId),
+        onWizardSearchPlace: (query) => void this.handleWizardSearchPlace(query),
         onWizardChange: () => this.refreshWizardOverlay(),
         onWizardCopyCli: () => void this.copyWizardCli(),
         onWizardDownloadRecipe: () => this.downloadWizardRecipe(),
@@ -519,6 +521,31 @@ class SumoLensApp {
     this.shell.setWizardPresetFields(city.label.split('(')[0].trim() + ' OSM Study', city.defaultSizeM);
     this.scene.flyToLngLat(city.lon, city.lat, city.zoom, 18);
     window.setTimeout(() => this.refreshWizardOverlay(), 640);
+  }
+
+  private async handleWizardSearchPlace(query: string): Promise<void> {
+    const key = loadBasemapConfig().apiKey?.trim() || getEmbeddedGoogleDemoKey();
+    if (!key) {
+      this.shell.showNotice('Add a Google Maps key in Load → Map Style (or set VITE_GOOGLE_MAPS_DEMO_KEY).');
+      return;
+    }
+    try {
+      const result = await geocodePlaceWithGoogle(query, key);
+      if (!result) {
+        this.shell.showNotice(`No location found for "${query}".`);
+        return;
+      }
+      if (this.theme === 'blueprint') this.setTheme('paper');
+      const shortName = result.label.split(',')[0].trim() || query;
+      this.shell.setWizardPresetFields(`${shortName} OSM Study`, this.shell.getWizardDraft().sizeM);
+      this.scene.flyToLngLat(result.lon, result.lat, 15.8, 18);
+      window.setTimeout(() => this.refreshWizardOverlay(), 640);
+      this.shell.showNotice(`Jumped to ${result.label}`);
+    } catch (err) {
+      this.shell.showNotice(
+        sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Geocoding search failed.')
+      );
+    }
   }
 
   private async copyWizardCli(): Promise<void> {
