@@ -256,7 +256,8 @@ export class AppShell {
     const hudTopLeft = el('div', 'hud-top-left');
     const brandBar = el('div', 'brand-bar float-surface');
     const brandMark = el('div', 'brand-mark');
-    const logo = el('div', 'brand-logo', '👓');
+    const logo = el('div', 'brand-logo');
+    logo.appendChild(makeSvg(15, ['M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z', 'm20 20-3.8-3.8'], 2.2));
     logo.setAttribute('aria-hidden', 'true');
     const h1 = el('h1', 'brand-title', 'SUMO Lens');
     brandMark.append(logo, h1);
