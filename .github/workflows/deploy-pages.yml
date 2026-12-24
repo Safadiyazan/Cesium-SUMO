@@ -36,10 +36,10 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Syntax-check CLI converter and Colab notebook
+      - name: Syntax-check CLI tools and Colab notebook
         run: |
-          python3 -m py_compile tools/sumo_to_sumoviz.py
-          python3 -c "import json; nb=json.load(open('colab/sumo_runner.ipynb')); assert nb.get('nbformat')==4 and len(nb.get('cells',[]))>=5"
+          python3 -m py_compile tools/sumo_to_sumoviz.py tools/sumo_osm_wizard.py
+          python3 -c "import json; nb=json.load(open('colab/sumo_runner.ipynb')); assert nb.get('nbformat')==4 and len(nb.get('cells',[]))>=5; [compile(''.join(c['source']), f'cell_{i}', 'exec') for i,c in enumerate(nb['cells']) if c.get('cell_type')=='code']"
 
       - name: Typecheck
         run: npm run typecheck

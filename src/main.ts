@@ -354,7 +354,7 @@ class SumoLensApp {
     try {
       this.shell.setLoadError(null, false);
       this.shell.setLoadProgress(true, 15, 'Fetching verified SUMO 1.18 sample (84 KB)…');
-      const res = await fetch('./samples/real-sumo-grid.sumoviz');
+      const res = await fetch('./samples/real-sumo-grid.sumoviz', { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status} loading real-sumo-grid.sumoviz`);
       const blob = await res.blob();
       const file = new File([blob], 'real-sumo-grid.sumoviz', { type: 'application/octet-stream' });
@@ -374,8 +374,8 @@ class SumoLensApp {
         this.shell.setLoadProgress(true, 20, 'Fetching Real Eclipse SUMO 1.18 Midtown NYC A/B…');
       }
       const [baseRes, intvRes] = await Promise.all([
-        fetch('./samples/nyc-baseline.sumoviz'),
-        fetch('./samples/nyc-intervention.sumoviz'),
+        fetch('./samples/nyc-baseline.sumoviz', { signal: AbortSignal.timeout(10_000) }),
+        fetch('./samples/nyc-intervention.sumoviz', { signal: AbortSignal.timeout(10_000) }),
       ]);
       if (!baseRes.ok || !intvRes.ok) {
         throw new Error(`HTTP ${baseRes.status}/${intvRes.status} loading NYC OSM samples`);
@@ -389,7 +389,7 @@ class SumoLensApp {
       const pair: ScenarioPair = {
         id: 'nyc-real-osm',
         label: 'Midtown NYC — Real OSM SUMO 1.18',
-        subtitle: 'Live OSM extract · 180 lanes · Fixed-Time vs. Actuated · 0 collisions',
+        subtitle: '180 lanes · Fixed-Time vs. Actuated · 0 col',
         defaultTheme: 'paper',
         baseline: paired.baseline,
         intervention: paired.intervention,
@@ -408,6 +408,8 @@ class SumoLensApp {
         this.shell.setLoadError(
           sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to load real NYC OSM sample.')
         );
+      } else {
+        console.warn('[sumo-lens] nyc sample auto-load skipped:', err);
       }
     }
   }
@@ -639,6 +641,7 @@ class SumoLensApp {
     const fcdFile = files.find((f) => f !== netFile && /\.(xml|gz)$/i.test(f.name));
 
     if (!sumovizFile && !fcdFile) {
+      this.shell.setLoadProgress(false);
       this.shell.setLoadError('Please select a .sumoviz bundle or a SUMO .fcd.xml (+ optional .net.xml) file.');
       return;
     }

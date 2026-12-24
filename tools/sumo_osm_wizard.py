@@ -403,6 +403,11 @@ def _resolve_ab_paths(output: Path, ab_compare: bool, slug: str) -> tuple[Path, 
             return output / f"{slug}.sumoviz", None
         return output, None
 
+    if output.name.endswith(".sumoviz.gz"):
+        stem = output.name[:-11]
+        base_out = output.with_name(f"{stem}-baseline.sumoviz")
+        intv_out = output.with_name(f"{stem}-intervention.sumoviz")
+        return base_out, intv_out
     if output.suffix == ".sumoviz":
         stem = output.stem
         base_out = output.with_name(f"{stem}-baseline.sumoviz")
@@ -413,13 +418,15 @@ def _resolve_ab_paths(output: Path, ab_compare: bool, slug: str) -> tuple[Path, 
 
 
 def _write_sumocfg(out_dir: Path, net_name: str, route_names: list[str], end: int, step_length: float) -> Path:
+    from xml.sax.saxutils import quoteattr
+
     cfg_path = out_dir / "osm.sumocfg"
     cfg_path.write_text(
         f"""<?xml version="1.0" encoding="UTF-8"?>
 <sumoConfiguration>
   <input>
-    <net-file value="{net_name}"/>
-    <route-files value="{','.join(route_names)}"/>
+    <net-file value={quoteattr(net_name)}/>
+    <route-files value={quoteattr(','.join(route_names))}/>
     <additional-files value="vtypes.add.xml"/>
   </input>
   <time>
@@ -519,20 +526,24 @@ def main() -> int:
     name = args.name
 
     if args.recipe is not None:
+        if args.recipe.stat().st_size > 1_048_576:
+            raise ValueError("Recipe JSON exceeds 1 MiB safety cap.")
         data = json.loads(args.recipe.read_text(encoding="utf-8"))
-        b = data["bbox"]
+        b = data.get("bbox")
+        if not isinstance(b, dict):
+            raise ValueError("Recipe JSON must contain a 'bbox' object.")
         bbox = (float(b["west"]), float(b["south"]), float(b["east"]), float(b["north"]))
         _parse_bbox(",".join(str(v) for v in bbox))
         name = name or str(data.get("name") or args.recipe.stem)
-        end = int(data.get("durationSec", end))
-        step_length = float(data.get("stepLengthSec", step_length))
+        end = max(30, min(3600, int(data.get("durationSec", end))))
+        step_length = max(0.1, min(2.0, float(data.get("stepLengthSec", step_length))))
         demand = str(data.get("demand", demand))
         if demand not in DEMAND_PERIOD_BASE:
             demand = "medium"
         raw_veh = data.get("vehicles", vehicles)
         vehicles = _parse_vehicles(",".join(raw_veh) if isinstance(raw_veh, list) else str(raw_veh))
         ab_compare = bool(data.get("abCompare", ab_compare))
-        seed = int(data.get("seed", seed))
+        seed = max(0, int(data.get("seed", seed)))
     elif args.bbox is not None:
         bbox = _parse_bbox(args.bbox)
 

@@ -151,19 +151,19 @@ export function serializeWizardRecipe(recipe: OsmWizardRecipe): string {
       east: Number(recipe.bbox.east.toFixed(6)),
       north: Number(recipe.bbox.north.toFixed(6)),
     },
-    durationSec: Math.max(30, Math.min(3600, Math.round(recipe.durationSec))),
-    stepLengthSec: Math.max(0.1, Math.min(2.0, recipe.stepLengthSec)),
+    durationSec: Math.max(30, Math.min(3600, Math.round(Number.isFinite(recipe.durationSec) ? recipe.durationSec : 180))),
+    stepLengthSec: Math.max(0.1, Math.min(2.0, Number.isFinite(recipe.stepLengthSec) ? recipe.stepLengthSec : 0.5)),
     demand: VALID_DEMANDS.has(recipe.demand) ? recipe.demand : 'medium',
     vehicles: normalizeVehicles(recipe.vehicles),
     abCompare: Boolean(recipe.abCompare),
-    seed: Math.max(0, Math.round(recipe.seed)),
+    seed: Math.max(0, Math.round(Number.isFinite(recipe.seed) ? recipe.seed : 42)),
   };
   return JSON.stringify(clean, null, 2);
 }
 
 export function parseWizardRecipe(jsonText: string): OsmWizardRecipe {
   const parsed = JSON.parse(jsonText) as Partial<OsmWizardRecipe>;
-  if (!parsed || parsed.schemaVersion !== 1 || !parsed.bbox) {
+  if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1 || !parsed.bbox || typeof parsed.bbox !== 'object') {
     throw new Error('Invalid .sumolens.json recipe (expected schemaVersion: 1 and bbox).');
   }
   const { west, south, east, north } = parsed.bbox;
@@ -189,7 +189,7 @@ export function parseWizardRecipe(jsonText: string): OsmWizardRecipe {
         : 0.5,
     demand,
     vehicles: Array.isArray(parsed.vehicles) ? normalizeVehicles(parsed.vehicles) : ['car'],
-    abCompare: parsed.abCompare !== false,
+    abCompare: parsed.abCompare === true || parsed.abCompare === undefined,
     seed: typeof parsed.seed === 'number' && Number.isFinite(parsed.seed) ? Math.max(0, Math.round(parsed.seed)) : 42,
   };
 }

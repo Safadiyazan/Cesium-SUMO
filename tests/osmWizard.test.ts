@@ -99,4 +99,36 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(delta.exposureSymmetric).toBe(true);
     expect(delta.smsDeltaPct).toBeGreaterThan(0);
   });
+
+  it('rejects malformed or hostile recipe JSON and clamps extreme numeric fields', () => {
+    expect(() => parseWizardRecipe('{not json')).toThrow();
+    expect(() => parseWizardRecipe(JSON.stringify({ schemaVersion: 1, bbox: 'bad' }))).toThrow();
+    expect(() =>
+      parseWizardRecipe(
+        JSON.stringify({
+          schemaVersion: 1,
+          bbox: { west: 10, south: 0, east: 5, north: 1 },
+        })
+      )
+    ).toThrow();
+    expect(() => pairSumoVizBundles([])).toThrow();
+
+    const clamped = parseWizardRecipe(
+      JSON.stringify({
+        schemaVersion: 1,
+        name: 'Stress',
+        bbox: { west: -73.99, south: 40.75, east: -73.98, north: 40.76 },
+        durationSec: -50,
+        stepLengthSec: 99,
+        vehicles: [],
+        abCompare: 'false',
+        seed: -7,
+      })
+    );
+    expect(clamped.durationSec).toBe(30);
+    expect(clamped.stepLengthSec).toBe(2.0);
+    expect(clamped.vehicles).toEqual(['car']);
+    expect(clamped.abCompare).toBe(false);
+    expect(clamped.seed).toBe(0);
+  });
 });

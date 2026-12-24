@@ -1030,8 +1030,12 @@ export class AppShell {
     bboxRow.style.gap = '6px';
     this.wizardBboxReadout = el('div', 'mono kpi-sub', '—');
     this.wizardBboxReadout.id = 'wizard-bbox-readout';
+    this.wizardBboxReadout.style.minWidth = '0';
+    this.wizardBboxReadout.style.overflowWrap = 'anywhere';
     this.wizardAreaBadge = el('span', 'seed-chip mono', '0.42 km²');
     this.wizardAreaBadge.id = 'wizard-area-badge';
+    this.wizardAreaBadge.style.whiteSpace = 'nowrap';
+    this.wizardAreaBadge.style.flexShrink = '0';
     bboxRow.append(this.wizardBboxReadout, this.wizardAreaBadge);
     sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow);
 
@@ -1095,7 +1099,15 @@ export class AppShell {
       const chk = el('input');
       chk.type = 'checkbox';
       chk.checked = true;
-      chk.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+      chk.addEventListener('change', () => {
+        const anyChecked = Array.from(this.wizardVehicleChecks.values()).some((c) => c.checked);
+        if (!anyChecked) {
+          chk.checked = true;
+          this.showNotice('At least one vehicle class is required.');
+          return;
+        }
+        this.cb.onWizardChange(this.getWizardDraft());
+      });
       this.wizardVehicleChecks.set(cls, chk);
       lbl.append(chk, document.createTextNode(label));
       vehRow.appendChild(lbl);

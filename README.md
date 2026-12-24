@@ -28,7 +28,7 @@ Built for **traffic researchers, mobility engineers, and policy makers**: **SUMO
 ## Start in 30 Seconds: Browser, Offline CLI, or Free Colab
 
 ### 1. Browser (Zero Install — Real Midtown NYC OSM Sample & Paired A/B Drop)
-1. Open the deployed static site (or run locally with `npm ci && npm run dev`).
+1. Open the [live SUMO Lens app](https://safadiyazan.github.io/sumo-lens/) (or run locally with `npm ci && npm run dev`).
 2. Frame 1 auto-upgrades to the real **Eclipse SUMO 1.18 Midtown NYC** OSM A/B simulation ([`public/samples/nyc-baseline.sumoviz`](public/samples/nyc-baseline.sumoviz) vs. [`public/samples/nyc-intervention.sumoviz`](public/samples/nyc-intervention.sumoviz) — 180 lanes, WGS84 OpenFreeMap 3D alignment, 0 collisions). Switch `?demo=blueprint-grid` for the synthetic 4-way corridor, or click **Load Data (`L`)** to launch the real 3×3 arterial grid sample.
 3. Click **OSM Wizard (`W`)** to frame any city/area right on the 3D map, pick demand/vehicle classes (`car`, `bus`, `truck`, `bike`), copy the injection-safe `--bbox=` CLI command, or download a portable **`.sumolens.json`** recipe for CLI/Colab.
 4. Drag and drop:
@@ -144,3 +144,5 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all of the abov
 
 **Yazan Safadi** — [safadiyazan@gmail.com](mailto:safadiyazan@gmail.com)  
 Distributed under the [Apache 2.0 License](LICENSE).
+
+**Third-Party Attributions:** Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL) · Vector tiles & 3D buildings by [OpenFreeMap](https://openfreemap.org/) · Traffic simulation outputs by [Eclipse SUMO](https://eclipse.dev/sumo/) (EPL-2.0).
