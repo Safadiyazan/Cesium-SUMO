@@ -2,7 +2,7 @@
 
 *Evolved cleanly from `Cesium-SUMO` — legacy Cesium/Flask stack preserved at tag `v0-cesium-legacy`.*
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Safadiyazan/Cesium-SUMO/blob/main/colab/sumo_runner.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Safadiyazan/sumo-lens/blob/main/colab/sumo_runner.ipynb)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-1D4ED8.svg)](LICENSE)
 
 Built for **traffic researchers, mobility engineers, and policy makers**: **SUMO Lens** turns [Eclipse SUMO](https://eclipse.dev/sumo/) outputs into crisp, architectural 3D playbacks, Edie/HCM KPI comparisons, and slide-ready 16:9 video clips—cutting setup-to-briefing time from hours of `sumo-gui`/screen-recording/scripts to **under 2 minutes** with **zero backend servers, zero mandatory API keys, and zero file uploads**.

@@ -4,7 +4,7 @@
 **Product Name:** **SUMO Lens** *(final locked name; evolved from `Cesium-SUMO`)*  
 **Owner:** Yazan Safadi  
 **Date:** December 24, 2026  
-**Repository:** `Safadiyazan/Cesium-SUMO`
+**Repository:** `Safadiyazan/sumo-lens`
 
 ---
 

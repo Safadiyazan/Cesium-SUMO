@@ -649,7 +649,7 @@ export class AppShell {
     });
 
     const colabLink = el('a', 'btn btn-primary', 'Open sumo_runner.ipynb in Google Colab');
-    colabLink.href = 'https://colab.research.google.com/github/Safadiyazan/Cesium-SUMO/blob/main/colab/sumo_runner.ipynb';
+    colabLink.href = 'https://colab.research.google.com/github/Safadiyazan/sumo-lens/blob/main/colab/sumo_runner.ipynb';
     colabLink.target = '_blank';
     colabLink.rel = 'noopener noreferrer';
     colabLink.style.textDecoration = 'none';
