@@ -74,7 +74,7 @@ export function loadBasemapConfig(): BasemapConfig {
       // Ignore storage access errors
     }
   }
-  return getEmbeddedGoogleDemoKey() ? { provider: 'google-byo' } : { provider: 'osm-free' };
+  return { provider: 'osm-free' };
 }
 
 export function saveBasemapConfig(cfg: BasemapConfig): void {
