@@ -32,7 +32,7 @@ jobs:
         run: npm ci
 
       - name: Syntax-check local CLI converter
-        run: python3 -m py_compile tools/sumo_to_sumoviz.py
+        run: python3 -m py_compile tools/sumo_to_sumoviz.py tools/sumo_osm_wizard.py
 
       - name: Validate Colab notebook JSON and Python cells
         run: |

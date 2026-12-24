@@ -1,9 +1,10 @@
 import type { Layer } from '@deck.gl/core';
-import { PathLayer, ScatterplotLayer } from '@deck.gl/layers';
+import { PathLayer, PolygonLayer, ScatterplotLayer } from '@deck.gl/layers';
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { SimpleMeshLayer, type SimpleMeshLayerProps } from '@deck.gl/mesh-layers';
 import maplibregl, { type ErrorEvent as MapErrorEvent, type IControl } from 'maplibre-gl';
 import type { InterpolatedVehicle } from '../core/interpolator';
+import type { OsmBbox } from '../core/osmWizard';
 import { metersToLonLat } from '../core/sumoviz';
 import type {
   CameraPreset,
@@ -97,6 +98,7 @@ export class SceneController {
 
   private currentLod: LodMode = '3d';
   private vehicles: InterpolatedVehicle[] = [];
+  private selectionBbox: OsmBbox | null = null;
   private frameSeq = 0;
 
   private lanePaths: LanePathDatum[] = [];
@@ -346,6 +348,27 @@ export class SceneController {
 
   getZoom(): number {
     return this.map.getZoom();
+  }
+
+  getCenter(): [number, number] {
+    const c = this.map.getCenter();
+    return [c.lng, c.lat];
+  }
+
+  flyToLngLat(lon: number, lat: number, zoom = 15.8, pitch = 18): void {
+    this.stopOrbit();
+    this.map.easeTo({
+      center: [lon, lat],
+      zoom,
+      pitch,
+      bearing: 0,
+      duration: 600,
+    });
+  }
+
+  setSelectionBbox(bbox: OsmBbox | null): void {
+    this.selectionBbox = bbox;
+    this.pushLayers();
   }
 
   getP95FrameMs(): number {
@@ -722,6 +745,38 @@ export class SceneController {
             getPosition: [this.frameSeq],
             getRadius: [this.frameSeq],
             getFillColor: [this.frameSeq, this.theme, this.colorMode],
+            getLineColor: [this.theme],
+          },
+        })
+      );
+    }
+
+    if (this.selectionBbox) {
+      const b = this.selectionBbox;
+      const ring: [number, number, number][] = [
+        [b.west, b.south, 1.5],
+        [b.east, b.south, 1.5],
+        [b.east, b.north, 1.5],
+        [b.west, b.north, 1.5],
+        [b.west, b.south, 1.5],
+      ];
+      layers.push(
+        new PolygonLayer<{ polygon: [number, number, number][] }>({
+          id: 'osm-selection-bbox',
+          data: [{ polygon: ring }],
+          getPolygon: (d) => d.polygon,
+          filled: true,
+          stroked: true,
+          getFillColor: meta.isDark ? [96, 165, 250, 32] : [29, 78, 216, 26],
+          getLineColor: meta.isDark ? [96, 165, 250, 235] : [29, 78, 216, 235],
+          lineWidthMinPixels: 2.5,
+          getLineWidth: 2.5,
+          lineWidthUnits: 'pixels',
+          pickable: false,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: {
+            getPolygon: [b.west, b.south, b.east, b.north],
+            getFillColor: [this.theme],
             getLineColor: [this.theme],
           },
         })

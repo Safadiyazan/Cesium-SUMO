@@ -27,8 +27,19 @@ import {
   saveBasemapConfig,
   type BasemapConfig,
 } from './render/basemapAdapter';
+import {
+  CITY_PRESETS,
+  type OsmWizardRecipe,
+  buildColabSnippet,
+  buildWizardCliCommand,
+  computeBboxAroundCenter,
+  pairSumoVizBundles,
+  sanitizeScenarioSlug,
+  serializeWizardRecipe,
+} from './core/osmWizard';
+import { decodeSumoViz } from './core/sumoviz';
 import { SceneController } from './render/sceneController';
-import { AppShell } from './ui/appShell';
+import { AppShell, type WizardDraft } from './ui/appShell';
 
 interface WorkerResponse {
   type: 'progress' | 'done' | 'error';
@@ -99,6 +110,13 @@ class SumoLensApp {
         onHaltingThresholdChange: (mps) => this.setHaltingThreshold(mps),
         onLoadDemo: (id) => this.loadDemo(id),
         onLoadRealSample: () => void this.loadRealSample(),
+        onLoadRealNycSample: () => void this.loadRealNycSample(true),
+        onWizardToggle: (open) => this.handleWizardToggle(open),
+        onWizardCityPreset: (cityId) => this.handleWizardCityPreset(cityId),
+        onWizardChange: () => this.refreshWizardOverlay(),
+        onWizardCopyCli: () => void this.copyWizardCli(),
+        onWizardDownloadRecipe: () => this.downloadWizardRecipe(),
+        onWizardOpenColab: () => void this.openWizardInColab(),
         onFilesSelected: (files) => this.handleFiles(files),
         onCancelLoad: () => this.cancelActiveWorker(),
         onSaveBasemapConfig: (cfg) => this.applyBasemapConfig(cfg),
@@ -136,12 +154,17 @@ class SumoLensApp {
         this.shell.setWebglLost(lost);
       },
       onCameraChange: () => {
-        // Inspector updates throttled in render loop
+        if (this.shell.isWizardDrawerOpen()) {
+          this.refreshWizardOverlay();
+        }
       },
     });
 
     this.bindGlobalEvents();
     this.applyScenarioPair(this.pair, true);
+    if (demoId === 'nyc-corridor') {
+      void this.loadRealNycSample(false);
+    }
     this.startLoop();
   }
 
@@ -182,6 +205,7 @@ class SumoLensApp {
       if (e.key === 'Escape') {
         if (!this.recorder?.isRecording) {
           if (this.shell.isAnyModalOpen()) this.shell.closeModals();
+          else if (this.shell.isWizardDrawerOpen()) this.shell.toggleWizard(false);
           else if (this.shell.isInspectorDrawerOpen()) this.shell.toggleInspector(false);
         }
         return;
@@ -238,6 +262,10 @@ class SumoLensApp {
         case 'i':
         case 'I':
           this.shell.toggleInspector();
+          break;
+        case 'w':
+        case 'W':
+          this.shell.toggleWizard();
           break;
       }
     });
@@ -339,6 +367,148 @@ class SumoLensApp {
     }
   }
 
+  private async loadRealNycSample(explicit: boolean): Promise<void> {
+    try {
+      if (explicit) {
+        this.shell.setLoadError(null, false);
+        this.shell.setLoadProgress(true, 20, 'Fetching Real Eclipse SUMO 1.18 Midtown NYC A/B…');
+      }
+      const [baseRes, intvRes] = await Promise.all([
+        fetch('./samples/nyc-baseline.sumoviz'),
+        fetch('./samples/nyc-intervention.sumoviz'),
+      ]);
+      if (!baseRes.ok || !intvRes.ok) {
+        throw new Error(`HTTP ${baseRes.status}/${intvRes.status} loading NYC OSM samples`);
+      }
+      const [baseBuf, intvBuf] = await Promise.all([baseRes.arrayBuffer(), intvRes.arrayBuffer()]);
+      const [baseBundle, intvBundle] = await Promise.all([
+        decodeSumoViz(baseBuf),
+        decodeSumoViz(intvBuf),
+      ]);
+      const paired = pairSumoVizBundles([baseBundle, intvBundle]);
+      const pair: ScenarioPair = {
+        id: 'nyc-real-osm',
+        label: 'Midtown NYC — Real OSM SUMO 1.18',
+        subtitle: 'Live OSM extract · 180 lanes · Fixed-Time vs. Actuated · 0 collisions',
+        defaultTheme: 'paper',
+        baseline: paired.baseline,
+        intervention: paired.intervention,
+        cameraHint: { zoom: 16.4, pitch: 56, bearing: -18 },
+      };
+      this.shell.setLoadProgress(false);
+      if (explicit) this.shell.closeModals();
+      // Only silently upgrade Frame 1 if user hasn't already loaded a different dataset
+      if (explicit || this.pair.id === 'nyc-corridor') {
+        this.applyScenarioPair(pair, true);
+        if (explicit) this.shell.showNotice('Loaded real Eclipse SUMO 1.18 Midtown NYC A/B.');
+      }
+    } catch (err) {
+      if (explicit) {
+        this.shell.setLoadProgress(false);
+        this.shell.setLoadError(
+          sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to load real NYC OSM sample.')
+        );
+      }
+    }
+  }
+
+  private buildCurrentWizardRecipe(draft?: WizardDraft): OsmWizardRecipe {
+    const d = draft ?? this.shell.getWizardDraft();
+    const [lon, lat] = this.scene.getCenter();
+    const half = d.sizeM * 0.5;
+    return {
+      schemaVersion: 1,
+      name: d.name,
+      bbox: computeBboxAroundCenter(lon, lat, half, half),
+      durationSec: d.durationSec,
+      stepLengthSec: 0.5,
+      demand: d.demand,
+      vehicles: d.vehicles,
+      abCompare: d.abCompare,
+      seed: 42,
+    };
+  }
+
+  private refreshWizardOverlay(): void {
+    if (!this.shell.isWizardDrawerOpen()) return;
+    const recipe = this.buildCurrentWizardRecipe();
+    this.scene.setSelectionBbox(recipe.bbox);
+    this.shell.updateWizardView(recipe.bbox, buildWizardCliCommand(recipe));
+  }
+
+  private handleWizardToggle(open: boolean): void {
+    if (!open) {
+      this.scene.setSelectionBbox(null);
+      if (this.activeBundle.manifest.coordMode === 'wgs84') {
+        this.scene.setCameraPreset('hero');
+      }
+      return;
+    }
+    if (this.theme === 'blueprint' && this.activeBundle.manifest.coordMode === 'local_xy') {
+      this.setTheme('paper');
+      const nyc = CITY_PRESETS[0];
+      this.scene.flyToLngLat(nyc.lon, nyc.lat, 15.8, 18);
+    } else {
+      const [lon, lat] = this.scene.getCenter();
+      if (Math.abs(lon) < 0.01 && Math.abs(lat) < 0.01) {
+        const nyc = CITY_PRESETS[0];
+        this.scene.flyToLngLat(nyc.lon, nyc.lat, 15.8, 18);
+      } else {
+        this.scene.flyToLngLat(lon, lat, Math.min(16.0, this.scene.getZoom()), 18);
+      }
+    }
+    window.setTimeout(() => this.refreshWizardOverlay(), 60);
+    this.refreshWizardOverlay();
+  }
+
+  private handleWizardCityPreset(cityId: string): void {
+    const city = CITY_PRESETS.find((c) => c.id === cityId) ?? CITY_PRESETS[0];
+    if (this.theme === 'blueprint') this.setTheme('paper');
+    this.shell.setWizardPresetFields(city.label.split('(')[0].trim() + ' OSM Study', city.defaultSizeM);
+    this.scene.flyToLngLat(city.lon, city.lat, city.zoom, 18);
+    window.setTimeout(() => this.refreshWizardOverlay(), 640);
+  }
+
+  private async copyWizardCli(): Promise<void> {
+    const cmd = buildWizardCliCommand(this.buildCurrentWizardRecipe());
+    try {
+      await navigator.clipboard.writeText(cmd);
+      this.shell.showNotice('Copied OSM Wizard CLI command to clipboard.');
+    } catch {
+      this.shell.showNotice('Select and copy the CLI command manually.');
+    }
+  }
+
+  private downloadWizardRecipe(): void {
+    const recipe = this.buildCurrentWizardRecipe();
+    const json = serializeWizardRecipe(recipe);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sanitizeScenarioSlug(recipe.name)}.sumolens.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.shell.showNotice(`Saved ${a.download} for CLI --recipe or Colab.`);
+  }
+
+  private async openWizardInColab(): Promise<void> {
+    const snippet = buildColabSnippet(this.buildCurrentWizardRecipe());
+    try {
+      await navigator.clipboard.writeText(snippet);
+      this.shell.showNotice('Copied Colab command — run it after Cell 1 in sumo_runner.ipynb (or upload .sumolens.json).');
+    } catch {
+      this.shell.showNotice('Opening Colab notebook (copy CLI command manually if needed).');
+    }
+    window.open(
+      'https://colab.research.google.com/github/Safadiyazan/sumo-lens/blob/main/colab/sumo_runner.ipynb',
+      '_blank',
+      'noopener,noreferrer'
+    );
+  }
+
   private setTheme(theme: ThemeId): void {
     this.theme = theme;
     this.shell.setTheme(theme);
@@ -424,11 +594,47 @@ class SumoLensApp {
     }
   }
 
+  private async handlePairedSumoViz(files: File[]): Promise<void> {
+    try {
+      this.shell.setLoadProgress(true, 20, `Decoding ${files[0].name} & ${files[1].name}…`);
+      const [bufA, bufB] = await Promise.all([files[0].arrayBuffer(), files[1].arrayBuffer()]);
+      this.shell.setLoadProgress(true, 65, 'Pairing Baseline & Intervention scenarios…');
+      const [bundleA, bundleB] = await Promise.all([decodeSumoViz(bufA), decodeSumoViz(bufB)]);
+      const paired = pairSumoVizBundles([bundleA, bundleB]);
+      const isLocal = paired.baseline.manifest.coordMode === 'local_xy';
+      const pair: ScenarioPair = {
+        id: 'local-pair',
+        label: paired.baseline.manifest.name,
+        subtitle: isLocal
+          ? 'Paired A/B · Local XY Blueprint 3D'
+          : `Paired A/B · ${paired.baseline.frameCount} frames`,
+        defaultTheme: isLocal ? 'blueprint' : this.theme === 'blueprint' ? 'paper' : this.theme,
+        baseline: paired.baseline,
+        intervention: paired.intervention,
+      };
+      this.shell.setLoadProgress(false);
+      this.applyScenarioPair(pair, true);
+      this.shell.closeModals();
+      this.shell.showNotice(`Loaded paired A/B comparison: ${files[0].name} vs. ${files[1].name}`);
+    } catch (err) {
+      this.shell.setLoadProgress(false);
+      this.shell.setLoadError(
+        sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to decode paired .sumoviz files.'),
+        true
+      );
+    }
+  }
+
   private handleFiles(files: File[]): void {
     this.cancelActiveWorker();
     this.shell.setLoadError(null, false);
 
-    const sumovizFile = files.find((f) => /\.sumoviz(\.gz)?$/i.test(f.name));
+    const sumovizFiles = files.filter((f) => /\.sumoviz(\.gz)?$/i.test(f.name));
+    if (sumovizFiles.length >= 2) {
+      void this.handlePairedSumoViz(sumovizFiles.slice(0, 2));
+      return;
+    }
+    const sumovizFile = sumovizFiles[0];
     const netFile = files.find((f) => /\.net\.xml(\.gz)?$/i.test(f.name));
     const fcdFile = files.find((f) => f !== netFile && /\.(xml|gz)$/i.test(f.name));
 

@@ -27,15 +27,29 @@ Built for **traffic researchers, mobility engineers, and policy makers**: **SUMO
 
 ## Start in 30 Seconds: Browser, Offline CLI, or Free Colab
 
-### 1. Browser (Zero Install — Instant Demo or Local Drop)
+### 1. Browser (Zero Install — Real Midtown NYC OSM Sample & Paired A/B Drop)
 1. Open the deployed static site (or run locally with `npm ci && npm run dev`).
-2. Explore the built-in **Midtown NYC — 6th Ave Signal Retiming** (`?demo=nyc-corridor`) or **Synthetic 4-Way Grid** (`?demo=blueprint-grid`) demo immediately.
-3. Drag and drop:
-   - Compact **`.sumoviz`** bundles (raw or gzip-compressed, auto-detected), **or**
+2. Frame 1 auto-upgrades to the real **Eclipse SUMO 1.18 Midtown NYC** OSM A/B simulation ([`public/samples/nyc-baseline.sumoviz`](public/samples/nyc-baseline.sumoviz) vs. [`public/samples/nyc-intervention.sumoviz`](public/samples/nyc-intervention.sumoviz) — 180 lanes, WGS84 OpenFreeMap 3D alignment, 0 collisions). Switch `?demo=blueprint-grid` for the synthetic 4-way corridor, or click **Load Data (`L`)** to launch the real 3×3 arterial grid sample.
+3. Click **OSM Wizard (`W`)** to frame any city/area right on the 3D map, pick demand/vehicle classes (`car`, `bus`, `truck`, `bike`), copy the injection-safe `--bbox=` CLI command, or download a portable **`.sumolens.json`** recipe for CLI/Colab.
+4. Drag and drop:
+   - **1 or 2 `.sumoviz` bundles** (raw or gzip-compressed, auto-detected; dropping 2 pairs them into an instant **Baseline vs. Intervention** A/B comparison), **or**
    - Raw **`.net.xml` + `.fcd.xml`** files (parsed in a Web Worker via streaming `ReadableStream`; zero data leaves your tab).
 
-### 2. Local CLI for NDA / DOT Networks (Offline, Zero Dependencies)
-For confidential agency networks or large local `.fcd.xml(.gz)` files, convert offline with Python 3.10+ stdlib only (no `pip install` required; zero network calls):
+### 2. Local CLI & OSM Area Wizard (Offline-Capable, Zero `pip install`)
+Reproduce Eclipse SUMO's `osmWebWizard.py` pipeline from a bounding box or `.sumolens.json` recipe (note the `=` in `--bbox=` for negative longitudes):
+
+```bash
+python3 tools/sumo_osm_wizard.py \
+  --bbox=-73.9872,40.7524,-73.9794,40.7572 \
+  --vehicles car,bus,truck,bike \
+  --demand medium \
+  --end 180 \
+  --ab-compare \
+  --gzip \
+  -o nyc.sumoviz
+```
+
+Or convert an existing confidential DOT / NDA network completely offline with Python 3.10+ stdlib only (zero network calls; includes pure-stdlib Snyder WGS84 UTM inverse projection for OSM networks when `pyproj` is absent):
 
 ```bash
 python3 tools/sumo_to_sumoviz.py \
@@ -51,13 +65,11 @@ python3 tools/sumo_to_sumoviz.py \
   --gzip
 ```
 
-Optional: if `pyproj` or `sumolib` is installed locally and `<location projParameter="..."/>` is valid (`!= "!"`), coordinates auto-project to `wgs84`; otherwise the tool warns on `stderr` and falls back cleanly to centered `local_xy` for **Blueprint 3D** mode.
-
-### 3. Google Colab Companion (Heavy Runs & TraCI Sweeps)
+### 3. Google Colab Companion (OSM Areas & Heavy TraCI Sweeps)
 Launch [`colab/sumo_runner.ipynb`](colab/sumo_runner.ipynb) via the **Open in Colab** badge above to:
-- Install pinned `eclipse-sumo==1.21.0` + `traci==1.21.0`.
-- Run a self-contained 4-way corridor **Baseline (Fixed-Time)** vs **Intervention (TraCI Actuated Priority)** simulation (or upload non-NDA `.net.xml` / `.rou.xml`).
-- Export compact gzip-compressed `baseline.sumoviz` and `intervention.sumoviz` ready for drag-and-drop into SUMO Lens.
+- Install pinned `eclipse-sumo==1.21.0` + `traci==1.21.0` and pull both [`tools/sumo_to_sumoviz.py`](tools/sumo_to_sumoviz.py) and [`tools/sumo_osm_wizard.py`](tools/sumo_osm_wizard.py).
+- Paste any `BBOX` or upload a **`.sumolens.json`** recipe exported from the web app's **OSM Area Wizard** (`RUN_MODE = "osm"`), or run the TraCI actuated priority corridor (`RUN_MODE = "traci"`).
+- Export paired gzip-compressed `baseline.sumoviz` and `intervention.sumoviz` bundles ready to drop together into SUMO Lens.
 
 > **NDA Warning:** Never upload restricted DOT or proprietary networks to Colab. Use the local CLI above instead.
 
@@ -96,6 +108,7 @@ Little-Endian Structure-of-Arrays (SoA) format matching [`src/core/sumoviz.ts`](
 | `T` | Cycle theme (`Paper 3D` → `Slate 3D` → `Blueprint 3D`) |
 | `E` | Open Export Clip Studio |
 | `L` | Open Load Data modal |
+| `W` | Toggle OSM Area Wizard drawer |
 | `I` | Toggle KPI Inspector drawer |
 | `R` | Reset camera to corridor framing |
 | `Esc` | Close active modal (or Inspector drawer) |
@@ -122,7 +135,7 @@ npm ci
 npm run typecheck
 npm test
 npm run build
-python3 -m py_compile tools/sumo_to_sumoviz.py
+python3 -m py_compile tools/sumo_to_sumoviz.py tools/sumo_osm_wizard.py
 ```
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all of the above plus Colab notebook JSON/AST validation on every PR to `main`. Merges to `main` deploy `dist/` automatically to GitHub Pages ([`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)).

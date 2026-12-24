@@ -6,6 +6,14 @@ import type {
   ScenarioKpis,
   ThemeId,
 } from '../core/types';
+import {
+  CITY_PRESETS,
+  type DemandPreset,
+  type OsmBbox,
+  type WizardVehicleClass,
+  computeBboxAreaKm2,
+  formatBboxParam,
+} from '../core/osmWizard';
 import { getSpeedRampHex } from '../render/palettes';
 import type { BasemapConfig } from '../render/basemapAdapter';
 import type { VideoDurationCap } from '../export/exporter';
@@ -41,6 +49,15 @@ function makeSvg(size: number, pathDs: string[], strokeWidth = 1.75): SVGSVGElem
   return svg;
 }
 
+export interface WizardDraft {
+  name: string;
+  sizeM: number;
+  durationSec: number;
+  demand: DemandPreset;
+  vehicles: WizardVehicleClass[];
+  abCompare: boolean;
+}
+
 export interface AppShellCallbacks {
   onSelectVariant: (variant: 'baseline' | 'intervention') => void;
   onThemeChange: (theme: ThemeId) => void;
@@ -53,6 +70,13 @@ export interface AppShellCallbacks {
   onHaltingThresholdChange: (mps: number) => void;
   onLoadDemo: (demoId: 'nyc-corridor' | 'blueprint-grid') => void;
   onLoadRealSample: () => void;
+  onLoadRealNycSample: () => void;
+  onWizardToggle: (open: boolean) => void;
+  onWizardCityPreset: (cityId: string) => void;
+  onWizardChange: (draft: WizardDraft) => void;
+  onWizardCopyCli: () => void;
+  onWizardDownloadRecipe: () => void;
+  onWizardOpenColab: () => void;
   onFilesSelected: (files: File[]) => void;
   onCancelLoad: () => void;
   onSaveBasemapConfig: (cfg: BasemapConfig) => void;
@@ -170,6 +194,20 @@ export class AppShell {
   private readonly windowDropOverlay: HTMLDivElement;
   private readonly webglFallback: HTMLDivElement;
 
+  private readonly wizardBtn: HTMLButtonElement;
+  private readonly wizardDrawer: HTMLElement;
+  private readonly wizardCitySelect: HTMLSelectElement;
+  private readonly wizardSizeRange: HTMLInputElement;
+  private readonly wizardSizeLabel: HTMLSpanElement;
+  private readonly wizardBboxReadout: HTMLDivElement;
+  private readonly wizardAreaBadge: HTMLSpanElement;
+  private readonly wizardNameInput: HTMLInputElement;
+  private readonly wizardDurationSelect: HTMLSelectElement;
+  private readonly wizardDemandSelect: HTMLSelectElement;
+  private readonly wizardVehicleChecks: Map<WizardVehicleClass, HTMLInputElement> = new Map();
+  private readonly wizardAbCheck: HTMLInputElement;
+  private readonly wizardCliPreview: HTMLDivElement;
+
   private currentTheme: ThemeId = 'paper';
   private supportedMime: string | null = null;
   private isExportOpen = false;
@@ -177,6 +215,7 @@ export class AppShell {
   private isPlaying = true;
   private isLoadOpen = false;
   private isInspectorOpen = false;
+  private isWizardOpen = false;
   private lastFocusedEl: HTMLElement | null = null;
 
   constructor(root: HTMLElement, cb: AppShellCallbacks, initialCodec: string | null) {
@@ -256,6 +295,13 @@ export class AppShell {
     loadBtn.prepend(makeSvg(14, ['M12 3v12', 'm7 10 5 5 5-5', 'M5 21h14']));
     loadBtn.addEventListener('click', () => this.openLoadModal('files'));
 
+    this.wizardBtn = el('button', 'btn btn-outline', 'OSM Wizard');
+    this.wizardBtn.id = 'btn-osm-wizard';
+    this.wizardBtn.type = 'button';
+    this.wizardBtn.setAttribute('aria-expanded', 'false');
+    this.wizardBtn.prepend(makeSvg(14, ['M3 7l6-3 6 3 6-3v13l-6 3-6-3-6 3V7z', 'M9 4v13', 'M15 7v13']));
+    this.wizardBtn.addEventListener('click', () => this.toggleWizard());
+
     this.inspectorBtn = el('button', 'btn btn-outline', 'Inspector');
     this.inspectorBtn.id = 'btn-inspector';
     this.inspectorBtn.type = 'button';
@@ -269,7 +315,7 @@ export class AppShell {
     exportBtn.prepend(makeSvg(14, ['M15 10l4.5-2.5v9L15 14', 'M4 6h11v12H4z']));
     exportBtn.addEventListener('click', () => this.openExportModal());
 
-    actionBar.append(this.themeSelect, loadBtn, this.inspectorBtn, exportBtn);
+    actionBar.append(this.themeSelect, loadBtn, this.wizardBtn, this.inspectorBtn, exportBtn);
     hudTopRight.appendChild(actionBar);
 
     // Status Notice Banner
@@ -544,8 +590,8 @@ export class AppShell {
     const dropzone = el('div', 'dropzone');
     dropzone.append(
       makeSvg(28, ['M12 16V4', 'm7 9 5-5 5 5', 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'], 1.6),
-      el('p', 'dropzone-title', 'Drop .sumoviz or .net.xml + .fcd.xml'),
-      el('p', 'dropzone-hint', 'Drop your files here — parsing happens strictly inside a local Web Worker. Nothing leaves your browser.')
+      el('p', 'dropzone-title', 'Drop 1–2 .sumoviz bundles or .net.xml + .fcd.xml'),
+      el('p', 'dropzone-hint', 'Drop a pair of .sumoviz files for instant Baseline vs. Intervention comparison. Parsing runs strictly locally — nothing leaves your browser.')
     );
     this.fileInput = el('input');
     this.fileInput.type = 'file';
@@ -626,6 +672,19 @@ export class AppShell {
         'Zero-egress local XY academic benchmark · Offline drafting floor'
       )
     );
+    const realNycCard = el('button', 'demo-card');
+    realNycCard.id = 'btn-load-real-nyc';
+    realNycCard.type = 'button';
+    realNycCard.style.gridColumn = '1 / -1';
+    realNycCard.append(
+      el('span', 'demo-card-title', 'Real Eclipse SUMO 1.18 — Midtown NYC OSM (A/B · 287 KB)'),
+      el('span', 'demo-card-sub', 'Live OpenStreetMap extract · 180 lanes · Cars, buses, trucks, bikes · Fixed-Time vs. Actuated · 0 collisions')
+    );
+    realNycCard.addEventListener('click', () => {
+      this.cb.onLoadRealNycSample();
+    });
+    demoGrid.appendChild(realNycCard);
+
     const realSumoCard = el('button', 'demo-card');
     realSumoCard.id = 'btn-load-real-sumo';
     realSumoCard.type = 'button';
@@ -913,6 +972,188 @@ export class AppShell {
       reloadBtn
     );
 
+    // Floating OSM Area Wizard Drawer (reuses glass inspector-drawer layout, mutually exclusive with Inspector)
+    this.wizardDrawer = el('aside', 'inspector-drawer float-surface');
+    this.wizardDrawer.id = 'osm-wizard-drawer';
+    this.wizardDrawer.setAttribute('aria-label', 'OSM area simulation wizard');
+    this.wizardDrawer.hidden = true;
+
+    const wizHeader = el('div', 'drawer-header');
+    wizHeader.appendChild(el('h2', 'drawer-title', 'OSM Area Wizard'));
+    const wizClose = el('button', 'btn btn-icon', '×');
+    wizClose.type = 'button';
+    wizClose.setAttribute('aria-label', 'Close OSM Wizard');
+    wizClose.addEventListener('click', () => this.toggleWizard(false));
+    wizHeader.appendChild(wizClose);
+
+    const wizBody = el('div', 'drawer-body');
+
+    const cityGroup = el('div', 'field-group');
+    const cityLbl = el('label', 'field-label', 'Jump to City');
+    cityLbl.htmlFor = 'select-wizard-city';
+    this.wizardCitySelect = el('select', 'select-compact');
+    this.wizardCitySelect.id = 'select-wizard-city';
+    for (const c of CITY_PRESETS) {
+      const opt = el('option', undefined, c.label);
+      opt.value = c.id;
+      this.wizardCitySelect.appendChild(opt);
+    }
+    this.wizardCitySelect.addEventListener('change', () => {
+      this.cb.onWizardCityPreset(this.wizardCitySelect.value);
+    });
+    cityGroup.append(cityLbl, this.wizardCitySelect, el('span', 'kpi-sub', 'Pan the map anywhere on Earth to frame your study box.'));
+
+    const sizeGroup = el('div', 'field-group');
+    const sizeHdr = el('div');
+    sizeHdr.style.display = 'flex';
+    sizeHdr.style.justifyContent = 'space-between';
+    sizeHdr.style.alignItems = 'center';
+    const sizeLbl = el('label', 'field-label', 'Area Side Length');
+    sizeLbl.htmlFor = 'range-wizard-size';
+    this.wizardSizeLabel = el('span', 'mono kpi-sub', '650 m');
+    sizeHdr.append(sizeLbl, this.wizardSizeLabel);
+    this.wizardSizeRange = el('input', 'scrubber-range');
+    this.wizardSizeRange.id = 'range-wizard-size';
+    this.wizardSizeRange.type = 'range';
+    this.wizardSizeRange.min = '300';
+    this.wizardSizeRange.max = '1400';
+    this.wizardSizeRange.step = '50';
+    this.wizardSizeRange.value = '650';
+    this.wizardSizeRange.addEventListener('input', () => {
+      this.wizardSizeLabel.textContent = `${this.wizardSizeRange.value} m`;
+      this.cb.onWizardChange(this.getWizardDraft());
+    });
+    const bboxRow = el('div');
+    bboxRow.style.display = 'flex';
+    bboxRow.style.justifyContent = 'space-between';
+    bboxRow.style.alignItems = 'center';
+    bboxRow.style.gap = '6px';
+    this.wizardBboxReadout = el('div', 'mono kpi-sub', '—');
+    this.wizardBboxReadout.id = 'wizard-bbox-readout';
+    this.wizardAreaBadge = el('span', 'seed-chip mono', '0.42 km²');
+    this.wizardAreaBadge.id = 'wizard-area-badge';
+    bboxRow.append(this.wizardBboxReadout, this.wizardAreaBadge);
+    sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow);
+
+    const wizNameGroup = el('div', 'field-group');
+    const wizNameLbl = el('label', 'field-label', 'Scenario Name');
+    wizNameLbl.htmlFor = 'input-wizard-name';
+    this.wizardNameInput = el('input', 'text-input');
+    this.wizardNameInput.id = 'input-wizard-name';
+    this.wizardNameInput.value = 'Midtown NYC OSM Study';
+    this.wizardNameInput.addEventListener('input', () => this.cb.onWizardChange(this.getWizardDraft()));
+    wizNameGroup.append(wizNameLbl, this.wizardNameInput);
+
+    const wizGrid = el('div', 'form-grid-2');
+    const durG = el('div', 'field-group');
+    const durL = el('label', 'field-label', 'Duration');
+    durL.htmlFor = 'select-wizard-duration';
+    this.wizardDurationSelect = el('select', 'select-compact mono');
+    this.wizardDurationSelect.id = 'select-wizard-duration';
+    for (const sec of [120, 180, 300, 600]) {
+      const o = el('option', undefined, `${sec}s`);
+      o.value = String(sec);
+      if (sec === 180) o.selected = true;
+      this.wizardDurationSelect.appendChild(o);
+    }
+    this.wizardDurationSelect.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+    durG.append(durL, this.wizardDurationSelect);
+
+    const demG = el('div', 'field-group');
+    const demL = el('label', 'field-label', 'Demand');
+    demL.htmlFor = 'select-wizard-demand';
+    this.wizardDemandSelect = el('select', 'select-compact');
+    this.wizardDemandSelect.id = 'select-wizard-demand';
+    for (const [val, txt] of [
+      ['light', 'Light'],
+      ['medium', 'Medium'],
+      ['heavy', 'Heavy'],
+    ]) {
+      const o = el('option', undefined, txt);
+      o.value = val;
+      if (val === 'medium') o.selected = true;
+      this.wizardDemandSelect.appendChild(o);
+    }
+    this.wizardDemandSelect.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+    demG.append(demL, this.wizardDemandSelect);
+    wizGrid.append(durG, demG);
+
+    const vehGroup = el('div', 'field-group');
+    vehGroup.appendChild(el('span', 'field-label', 'Vehicle Classes'));
+    const vehRow = el('div');
+    vehRow.style.display = 'flex';
+    vehRow.style.flexWrap = 'wrap';
+    vehRow.style.gap = '10px';
+    for (const [cls, label] of [
+      ['car', 'Cars'],
+      ['bus', 'Buses'],
+      ['truck', 'Trucks'],
+      ['bike', 'Bikes'],
+    ] as [WizardVehicleClass, string][]) {
+      const lbl = el('label', 'checkbox-row');
+      lbl.style.fontSize = '11px';
+      const chk = el('input');
+      chk.type = 'checkbox';
+      chk.checked = true;
+      chk.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+      this.wizardVehicleChecks.set(cls, chk);
+      lbl.append(chk, document.createTextNode(label));
+      vehRow.appendChild(lbl);
+    }
+    vehGroup.appendChild(vehRow);
+
+    const abRow = el('label', 'checkbox-row');
+    abRow.style.fontSize = '11px';
+    this.wizardAbCheck = el('input');
+    this.wizardAbCheck.type = 'checkbox';
+    this.wizardAbCheck.checked = true;
+    this.wizardAbCheck.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+    abRow.append(this.wizardAbCheck, document.createTextNode('Run A/B comparison (Fixed-Time vs. Actuated)'));
+
+    const cmdGroup = el('div', 'field-group');
+    cmdGroup.appendChild(el('span', 'field-label', 'SUMO CLI Preview (osmWebWizard pipeline)'));
+    this.wizardCliPreview = el('div', 'code-block');
+    this.wizardCliPreview.id = 'wizard-cli-preview';
+    this.wizardCliPreview.style.fontSize = '10px';
+    this.wizardCliPreview.style.maxHeight = '86px';
+    this.wizardCliPreview.style.overflowY = 'auto';
+    cmdGroup.appendChild(this.wizardCliPreview);
+
+    const wizBtns = el('div');
+    wizBtns.style.display = 'flex';
+    wizBtns.style.flexDirection = 'column';
+    wizBtns.style.gap = '6px';
+    const copyBtn = el('button', 'btn btn-primary', 'Copy Local CLI Command');
+    copyBtn.id = 'btn-wizard-copy-cli';
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', () => this.cb.onWizardCopyCli());
+
+    const secondaryRow = el('div');
+    secondaryRow.style.display = 'grid';
+    secondaryRow.style.gridTemplateColumns = '1fr 1fr';
+    secondaryRow.style.gap = '6px';
+    const recipeBtn = el('button', 'btn btn-outline', 'Save Recipe');
+    recipeBtn.type = 'button';
+    recipeBtn.addEventListener('click', () => this.cb.onWizardDownloadRecipe());
+    const colabBtn = el('button', 'btn btn-outline', 'Open Colab');
+    colabBtn.type = 'button';
+    colabBtn.addEventListener('click', () => this.cb.onWizardOpenColab());
+    secondaryRow.append(recipeBtn, colabBtn);
+    wizBtns.append(copyBtn, secondaryRow);
+
+    wizBody.append(
+      cityGroup,
+      sizeGroup,
+      wizNameGroup,
+      wizGrid,
+      vehGroup,
+      abRow,
+      cmdGroup,
+      wizBtns,
+      el('p', 'dropzone-hint', 'Done running? Drop both .sumoviz files anywhere on the map to compare A/B instantly.')
+    );
+    this.wizardDrawer.append(wizHeader, wizBody);
+
     this.root.append(
       viewport,
       hudTopLeft,
@@ -922,6 +1163,7 @@ export class AppShell {
       this.attributionPill,
       hudBottom,
       this.inspectorDrawer,
+      this.wizardDrawer,
       this.loadModal,
       this.exportModal,
       this.windowDropOverlay,
@@ -1154,12 +1396,66 @@ export class AppShell {
 
   toggleInspector(force?: boolean): void {
     this.isInspectorOpen = force ?? !this.isInspectorOpen;
+    if (this.isInspectorOpen && this.isWizardOpen) {
+      this.isWizardOpen = false;
+      this.wizardDrawer.hidden = true;
+      this.wizardBtn.setAttribute('aria-expanded', 'false');
+      this.cb.onWizardToggle(false);
+    }
     this.inspectorDrawer.hidden = !this.isInspectorOpen;
     this.inspectorBtn.setAttribute('aria-expanded', this.isInspectorOpen ? 'true' : 'false');
   }
 
   isInspectorDrawerOpen(): boolean {
     return this.isInspectorOpen;
+  }
+
+  toggleWizard(force?: boolean): void {
+    const next = force ?? !this.isWizardOpen;
+    if (next === this.isWizardOpen) return;
+    this.isWizardOpen = next;
+    if (next && this.isInspectorOpen) {
+      this.isInspectorOpen = false;
+      this.inspectorDrawer.hidden = true;
+      this.inspectorBtn.setAttribute('aria-expanded', 'false');
+    }
+    this.wizardDrawer.hidden = !next;
+    this.wizardBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    this.cb.onWizardToggle(next);
+  }
+
+  isWizardDrawerOpen(): boolean {
+    return this.isWizardOpen;
+  }
+
+  getWizardDraft(): WizardDraft {
+    const vehicles: WizardVehicleClass[] = [];
+    for (const [cls, chk] of this.wizardVehicleChecks) {
+      if (chk.checked) vehicles.push(cls);
+    }
+    if (vehicles.length === 0) vehicles.push('car');
+    return {
+      name: this.wizardNameInput.value.trim() || 'OSM Scenario',
+      sizeM: Number(this.wizardSizeRange.value) || 650,
+      durationSec: Number(this.wizardDurationSelect.value) || 180,
+      demand: (this.wizardDemandSelect.value as DemandPreset) || 'medium',
+      vehicles,
+      abCompare: this.wizardAbCheck.checked,
+    };
+  }
+
+  setWizardPresetFields(name: string, sizeM: number): void {
+    this.wizardNameInput.value = name;
+    this.wizardSizeRange.value = String(sizeM);
+    this.wizardSizeLabel.textContent = `${sizeM} m`;
+  }
+
+  updateWizardView(bbox: OsmBbox, cliCommand: string): void {
+    this.wizardBboxReadout.textContent = formatBboxParam(bbox);
+    const area = computeBboxAreaKm2(bbox);
+    const speedTag = area <= 0.6 ? 'Fast' : area <= 2.0 ? 'Medium' : 'Heavy';
+    this.wizardAreaBadge.textContent = `${area.toFixed(2)} km² · ${speedTag}`;
+    this.wizardCliPreview.textContent = cliCommand;
   }
 
   openLoadModal(tab: 'files' | 'heavy' | 'basemap' = 'files'): void {

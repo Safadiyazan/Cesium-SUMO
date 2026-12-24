@@ -24,6 +24,7 @@ import gzip
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -219,6 +220,77 @@ class NetData:
     lanes: list[dict[str, object]]
 
 
+def _build_utm_wgs84_projector(
+    proj_parameter: str,
+    net_offset_x: float,
+    net_offset_y: float,
+) -> Optional[Callable[[float, float], Optional[tuple[float, float]]]]:
+    """Pure-stdlib Snyder (1987) WGS84 UTM inverse so SUMO OSM nets work with zero dependencies."""
+    if "+proj=utm" not in proj_parameter:
+        return None
+    m_zone = re.search(r"\+zone=(\d{1,2})\b", proj_parameter)
+    if not m_zone:
+        return None
+    zone = int(m_zone.group(1))
+    if not (1 <= zone <= 60):
+        return None
+    is_south = bool(re.search(r"\+south\b", proj_parameter))
+
+    a = 6378137.0
+    f = 1.0 / 298.257223563
+    e2 = 2.0 * f - f * f
+    e_prime2 = e2 / (1.0 - e2)
+    k0 = 0.9996
+    lon0_rad = math.radians((zone - 1) * 6.0 - 180.0 + 3.0)
+    e1 = (1.0 - math.sqrt(1.0 - e2)) / (1.0 + math.sqrt(1.0 - e2))
+
+    c1 = 3.0 * e1 / 2.0 - 27.0 * (e1 ** 3) / 32.0
+    c2 = 21.0 * (e1 ** 2) / 16.0 - 55.0 * (e1 ** 4) / 32.0
+    c3 = 151.0 * (e1 ** 3) / 96.0
+    c4 = 1097.0 * (e1 ** 4) / 512.0
+    m_denom = a * (1.0 - e2 / 4.0 - 3.0 * (e2 ** 2) / 64.0 - 5.0 * (e2 ** 3) / 256.0)
+
+    def _proj_utm(x: float, y: float) -> Optional[tuple[float, float]]:
+        easting = x - net_offset_x - 500000.0
+        northing = y - net_offset_y - (10000000.0 if is_south else 0.0)
+        m = northing / k0
+        mu = m / m_denom
+        phi1 = (
+            mu
+            + c1 * math.sin(2.0 * mu)
+            + c2 * math.sin(4.0 * mu)
+            + c3 * math.sin(6.0 * mu)
+            + c4 * math.sin(8.0 * mu)
+        )
+        sin_p = math.sin(phi1)
+        cos_p = math.cos(phi1)
+        tan_p = math.tan(phi1)
+        n1 = a / math.sqrt(1.0 - e2 * sin_p * sin_p)
+        t1 = tan_p * tan_p
+        c_val = e_prime2 * cos_p * cos_p
+        r1 = a * (1.0 - e2) / ((1.0 - e2 * sin_p * sin_p) ** 1.5)
+        d = easting / (n1 * k0)
+
+        lat = phi1 - (n1 * tan_p / r1) * (
+            (d ** 2) / 2.0
+            - (5.0 + 3.0 * t1 + 10.0 * c_val - 4.0 * (c_val ** 2) - 9.0 * e_prime2) * (d ** 4) / 24.0
+            + (61.0 + 90.0 * t1 + 298.0 * c_val + 45.0 * (t1 ** 2) - 252.0 * e_prime2 - 3.0 * (c_val ** 2)) * (d ** 6) / 720.0
+        )
+        lon = lon0_rad + (
+            d
+            - (1.0 + 2.0 * t1 + c_val) * (d ** 3) / 6.0
+            + (5.0 - 2.0 * c_val + 28.0 * t1 - 3.0 * (c_val ** 2) + 8.0 * e_prime2 + 24.0 * (t1 ** 2)) * (d ** 5) / 120.0
+        ) / cos_p
+
+        lon_deg = math.degrees(lon)
+        lat_deg = math.degrees(lat)
+        if math.isfinite(lon_deg) and math.isfinite(lat_deg) and abs(lon_deg) <= 180.0 and abs(lat_deg) <= 90.0:
+            return lon_deg, lat_deg
+        return None
+
+    return _proj_utm
+
+
 def _build_xy_to_lonlat(
     net_path: Path,
     proj_parameter: str,
@@ -231,7 +303,7 @@ def _build_xy_to_lonlat(
     if proj_parameter.upper() == "WGS84":
         return lambda x, y: (x - net_offset_x, y - net_offset_y)
 
-    # Prefer pyproj to avoid double-parsing large .net.xml files; fall back to sumolib if installed.
+    # Prefer pyproj to avoid double-parsing large .net.xml files; fall back to pure-stdlib UTM, then sumolib.
     try:
         from pyproj import Transformer  # type: ignore[import-not-found]
 
@@ -247,9 +319,24 @@ def _build_xy_to_lonlat(
     except ImportError:
         pass
     except (ValueError, RuntimeError) as exc:
-        print(f"[warn] pyproj CRS init failed ({exc}); falling back to sumolib/local_xy.", file=sys.stderr)
+        print(f"[warn] pyproj CRS init failed ({exc}); falling back to stdlib UTM / sumolib.", file=sys.stderr)
+
+    utm_proj = _build_utm_wgs84_projector(proj_parameter, net_offset_x, net_offset_y)
+    if utm_proj is not None:
+        return utm_proj
 
     try:
+        sumo_home = os.environ.get("SUMO_HOME")
+        for candidate in (
+            Path(sumo_home) / "tools" if sumo_home else None,
+            Path("/usr/share/sumo/tools"),
+            Path("/usr/local/share/sumo/tools"),
+        ):
+            if candidate is not None and candidate.is_dir():
+                c_str = str(candidate)
+                if c_str not in sys.path:
+                    sys.path.append(c_str)
+
         import sumolib  # type: ignore[import-not-found]
 
         net_obj = sumolib.net.readNet(str(net_path))
