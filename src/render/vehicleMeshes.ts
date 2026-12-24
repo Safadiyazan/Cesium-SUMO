@@ -117,20 +117,39 @@ function finalizeMesh(builder: MeshBuilder): MeshGeometry {
   };
 }
 
+/**
+ * Exact Eclipse SUMO 1.18 default vClass body lengths/widths (meters).
+ * SUMO `fcd-output` reports the FRONT BUMPER center at (x, y) with `angle` CW from North.
+ * Therefore every mesh below places its front bumper at local y = 0 and extends rearward to y = -length.
+ */
+export const VEHICLE_LENGTH_M: Record<VehicleTypeCode, number> = {
+  0: 5.0,  // passenger
+  1: 12.0, // bus
+  2: 7.1,  // truck
+  3: 1.6,  // bicycle
+};
+
+export const VEHICLE_WIDTH_M: Record<VehicleTypeCode, number> = {
+  0: 1.8,
+  1: 2.5,
+  2: 2.4,
+  3: 0.65,
+};
+
 function buildCarMesh(): MeshGeometry {
   const b = createBuilder();
-  // Lower body: 4.5 × 1.85 × 0.72m flush with road (z = 0)
-  addPrism(b, { cx: 0, cy: 0, z0: 0, z1: 0.72, width: 1.85, length: 4.5 });
-  // Recessed cabin: 2.3 × 1.55 × 0.65m shifted toward -Y with subtle greenhouse taper
+  // Lower body: 5.0 × 1.8 × 0.72m, front bumper at y = 0, rear at y = -5.0
+  addPrism(b, { cx: 0, cy: -2.5, z0: 0, z1: 0.72, width: 1.8, length: 5.0 });
+  // Recessed cabin: 2.45 × 1.52 × 0.70m shifted slightly rear of midpoint
   addPrism(b, {
     cx: 0,
-    cy: -0.25,
+    cy: -2.75,
     z0: 0.72,
-    z1: 1.37,
-    width: 1.55,
-    length: 2.3,
-    topWidth: 1.36,
-    topLength: 1.78,
+    z1: 1.42,
+    width: 1.52,
+    length: 2.45,
+    topWidth: 1.34,
+    topLength: 1.9,
     topOffsetY: -0.08,
   });
   return finalizeMesh(b); // 24 tris
@@ -138,51 +157,66 @@ function buildCarMesh(): MeshGeometry {
 
 function buildBusMesh(): MeshGeometry {
   const b = createBuilder();
-  // Body: 11.2 × 2.5 × 3.0m
-  addPrism(b, { cx: 0, cy: 0, z0: 0, z1: 3.0, width: 2.5, length: 11.2 });
-  // Roof HVAC pod: 5.2 × 1.55 × 0.3m
-  addPrism(b, { cx: 0, cy: -0.35, z0: 3.0, z1: 3.3, width: 1.55, length: 5.2 });
+  // Transit bus body: 12.0 × 2.5 × 3.0m, front bumper at y = 0, rear at y = -12.0
+  addPrism(b, { cx: 0, cy: -6.0, z0: 0, z1: 3.0, width: 2.5, length: 12.0 });
+  // Roof HVAC pod: 5.4 × 1.55 × 0.3m centered around y = -6.35
+  addPrism(b, { cx: 0, cy: -6.35, z0: 3.0, z1: 3.3, width: 1.55, length: 5.4 });
   return finalizeMesh(b); // 24 tris
 }
 
 function buildTruckMesh(): MeshGeometry {
   const b = createBuilder();
-  // Rear cargo box: 5.8 × 2.48 × 3.1m toward -Y
-  addPrism(b, { cx: 0, cy: -1.25, z0: 0, z1: 3.1, width: 2.48, length: 5.8 });
-  // Front cab: 2.3 × 2.35 × 2.55m toward +Y (0.2m articulation gap)
+  // Front cab: 2.1 × 2.3 × 2.55m, front bumper at y = 0, rear of cab at y = -2.1
   addPrism(b, {
     cx: 0,
-    cy: 3.0,
+    cy: -1.05,
     z0: 0,
     z1: 2.55,
-    width: 2.35,
-    length: 2.3,
-    topWidth: 2.22,
-    topLength: 2.02,
+    width: 2.3,
+    length: 2.1,
+    topWidth: 2.16,
+    topLength: 1.85,
     topOffsetY: -0.08,
   });
+  // Rear cargo box: 4.8 × 2.4 × 3.1m, y ∈ [-7.1, -2.3] (0.2m cab/box gap)
+  addPrism(b, { cx: 0, cy: -4.7, z0: 0, z1: 3.1, width: 2.4, length: 4.8 });
   return finalizeMesh(b); // 24 tris
 }
 
 function buildBikeMesh(): MeshGeometry {
   const b = createBuilder();
-  // Slim body/frame: 1.85 × 0.42 × 0.72m
-  addPrism(b, { cx: 0, cy: 0, z0: 0, z1: 0.72, width: 0.42, length: 1.85 });
-  // Upright rider torso: 0.68m wide shoulders, total silhouette up to z = 1.22m
+  // Slim frame: 1.6 × 0.38 × 0.72m, front wheel at y = 0, rear at y = -1.6
+  addPrism(b, { cx: 0, cy: -0.8, z0: 0, z1: 0.72, width: 0.38, length: 1.6 });
+  // Rider torso: 0.65m wide shoulders matching SUMO bicycle width
   addPrism(b, {
     cx: 0,
-    cy: -0.1,
+    cy: -0.85,
     z0: 0.72,
     z1: 1.22,
-    width: 0.68,
-    length: 0.56,
-    topWidth: 0.56,
-    topLength: 0.42,
+    width: 0.65,
+    length: 0.5,
+    topWidth: 0.52,
+    topLength: 0.38,
     topOffsetY: 0.04,
   });
   // Rider helmet crown up to z = 1.45m
-  addPrism(b, { cx: 0, cy: -0.04, z0: 1.22, z1: 1.45, width: 0.28, length: 0.3 });
+  addPrism(b, { cx: 0, cy: -0.8, z0: 1.22, z1: 1.45, width: 0.26, length: 0.28 });
   return finalizeMesh(b); // 36 tris
+}
+
+function buildShadowQuad(length: number, width: number): MeshGeometry {
+  const b = createBuilder();
+  const hw = width * 0.55;
+  const padFront = 0.12;
+  const padRear = 0.18;
+  pushQuad(
+    b,
+    [-hw, -length - padRear, 0],
+    [hw, -length - padRear, 0],
+    [hw, padFront, 0],
+    [-hw, padFront, 0]
+  );
+  return finalizeMesh(b); // 2 tris
 }
 
 export const VEHICLE_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
@@ -192,9 +226,16 @@ export const VEHICLE_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
   3: buildBikeMesh(),
 };
 
+export const VEHICLE_SHADOW_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
+  0: buildShadowQuad(VEHICLE_LENGTH_M[0], VEHICLE_WIDTH_M[0]),
+  1: buildShadowQuad(VEHICLE_LENGTH_M[1], VEHICLE_WIDTH_M[1]),
+  2: buildShadowQuad(VEHICLE_LENGTH_M[2], VEHICLE_WIDTH_M[2]),
+  3: buildShadowQuad(VEHICLE_LENGTH_M[3], VEHICLE_WIDTH_M[3]),
+};
+
 export const VEHICLE_DOT_RADIUS: Record<VehicleTypeCode, number> = {
   0: 2.2,
   1: 4.0,
-  2: 3.4,
-  3: 1.5,
+  2: 3.1,
+  3: 1.4,
 };

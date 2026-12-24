@@ -21,7 +21,7 @@ import {
   type BasemapConfig,
 } from './basemapAdapter';
 import { getVehicleClassRgb, sampleSpeedColorRgb, THEME_META } from './palettes';
-import { VEHICLE_DOT_RADIUS, VEHICLE_MESHES } from './vehicleMeshes';
+import { VEHICLE_DOT_RADIUS, VEHICLE_LENGTH_M, VEHICLE_MESHES, VEHICLE_SHADOW_MESHES } from './vehicleMeshes';
 
 export type LodMode = '3d' | 'dots';
 export type NoticeLevel = 'info' | 'warning' | 'error';
@@ -528,7 +528,7 @@ export class SceneController {
       if (path.length >= 2) {
         out.push({
           path,
-          width: lane.width && Number.isFinite(lane.width) && lane.width > 0 ? lane.width : 3.6,
+          width: lane.width && Number.isFinite(lane.width) && lane.width > 0 ? lane.width : 3.2,
         });
       }
     }
@@ -664,28 +664,6 @@ export class SceneController {
         : getVehicleClassRgb(d.vType, this.theme);
 
     if (this.currentLod === '3d') {
-      if (positioned.length > 0) {
-        layers.push(
-          new ScatterplotLayer<PositionedVehicle>({
-            id: 'sumo-vehicle-shadows',
-            data: positioned,
-            getPosition: (d) => [d.lon, d.lat, 0.35],
-            getRadius: (d) => VEHICLE_DOT_RADIUS[d.vType] * 1.18,
-            radiusUnits: 'meters',
-            getFillColor: meta.shadowRgba,
-            stroked: false,
-            filled: true,
-            pickable: false,
-            parameters: { depthWriteEnabled: false },
-            updateTriggers: {
-              getPosition: [this.frameSeq],
-              getRadius: [this.frameSeq],
-              getFillColor: [this.theme],
-            },
-          })
-        );
-      }
-
       const buckets: Record<VehicleTypeCode, PositionedVehicle[]> = {
         0: [],
         1: [],
@@ -703,7 +681,35 @@ export class SceneController {
         specularColor: (meta.isDark ? [42, 42, 42] : [28, 28, 28]) as [number, number, number],
       };
 
+      const shadowColor: [number, number, number, number] = [
+        meta.shadowRgba[0],
+        meta.shadowRgba[1],
+        meta.shadowRgba[2],
+        meta.shadowRgba[3],
+      ];
+
       for (const code of VEHICLE_TYPE_CODES) {
+        if (buckets[code].length > 0) {
+          layers.push(
+            new SimpleMeshLayer<PositionedVehicle>({
+              id: `sumo-vehicle-shadows-${code}`,
+              data: buckets[code],
+              mesh: VEHICLE_SHADOW_MESHES[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
+              sizeScale: 1,
+              getPosition: (d) => [d.lon, d.lat, 0.34],
+              getOrientation: (d) => [0, -d.headingDeg, 0],
+              getColor: shadowColor,
+              material: false,
+              pickable: false,
+              parameters: { depthWriteEnabled: false },
+              updateTriggers: {
+                getPosition: [this.frameSeq],
+                getOrientation: [this.frameSeq],
+                getColor: [this.theme],
+              },
+            })
+          );
+        }
         layers.push(
           new SimpleMeshLayer<PositionedVehicle>({
             id: `sumo-vehicles-${code}`,
@@ -725,10 +731,21 @@ export class SceneController {
         );
       }
     } else if (positioned.length > 0) {
+      const centeredDots = positioned.map((d) => {
+        const halfLen = VEHICLE_LENGTH_M[d.vType] * 0.5;
+        const rad = (d.headingDeg * Math.PI) / 180;
+        const [clon, clat] = metersToLonLat(
+          -halfLen * Math.sin(rad),
+          -halfLen * Math.cos(rad),
+          d.lon,
+          d.lat
+        );
+        return { ...d, lon: clon, lat: clat };
+      });
       layers.push(
         new ScatterplotLayer<PositionedVehicle>({
           id: 'sumo-vehicle-dots',
-          data: positioned,
+          data: centeredDots,
           getPosition: (d) => [d.lon, d.lat, 0.45],
           getRadius: (d) => VEHICLE_DOT_RADIUS[d.vType],
           radiusUnits: 'meters',

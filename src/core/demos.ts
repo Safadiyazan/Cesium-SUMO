@@ -247,9 +247,10 @@ function buildScenarioBundle(params: {
     for (let k = 0; k < vehicles.length; k++) {
       const veh = vehicles[k];
       const lane = lanes[veh.laneIdx];
+      const frontS = veh.s + veh.length * 0.5;
       recVehId.push(veh.id);
-      recDx.push(lane.ox + lane.ux * veh.s);
-      recDy.push(lane.oy + lane.uy * veh.s);
+      recDx.push(lane.ox + lane.ux * frontS);
+      recDy.push(lane.oy + lane.uy * frontS);
       recHeading.push(encodeHeadingU16(lane.headingDeg));
       recSpeed.push(encodeSpeedU16(veh.v));
       recType.push(veh.vType);
