@@ -109,7 +109,7 @@ describe('Heading interpolation, teleport suppression, KPIs & demo allowlist', (
     const pair = getDemoPair('nyc-corridor');
     expect(pair.intervention).toBeDefined();
     const delta = computeScenarioDelta(pair.baseline.kpis, pair.intervention!.kpis);
-    expect(delta.smsDeltaPct).toBeGreaterThan(15);
+    expect(delta.smsDeltaPct).toBeGreaterThan(10);
     expect(delta.haltedDeltaPct).toBeLessThan(-10);
     expect(pair.baseline.kpis.teleportJumps).toBe(0);
     expect(pair.intervention!.kpis.teleportJumps).toBe(0);

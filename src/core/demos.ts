@@ -136,19 +136,21 @@ function buildScenarioBundle(params: {
   }
 
   const isSignalGreen = (lane: LaneSimDef, stopIdx: number, t: number, hasBusApproaching: boolean): boolean => {
-    if (transitPriority && lane.signalGroup === 'main' && hasBusApproaching) {
-      return true;
-    }
-    const coordOffset = lane.signalGroup === 'main' ? stopIdx * greenOffsetSec : 0;
+    // Strictly mutually-exclusive phase per intersection (3s all-red clearance prevents T-bone collisions).
+    // Transit priority only extends main green slightly into the start of the cycle, never causing dual green.
+    const coordOffset = stopIdx * greenOffsetSec;
     const phase = (((t - coordOffset) % cycleSec) + cycleSec) % cycleSec;
+    const effectiveMainGreen = transitPriority && hasBusApproaching
+      ? Math.min(cycleSec - 14, mainGreenSec + 5)
+      : mainGreenSec;
     if (lane.signalGroup === 'main') {
-      return phase < mainGreenSec;
+      return phase < effectiveMainGreen;
     }
-    // Cross street green during main red minus 2s all-red clearance
-    return phase >= mainGreenSec + 2 && phase < cycleSec - 2;
+    return phase >= effectiveMainGreen + 3 && phase < cycleSec - 3;
   };
 
   const laneBuckets: SimVehicle[][] = lanes.map(() => []);
+  const minBumperGap = 2.5;
 
   for (let f = 0; f < frameCount; f++) {
     const t = f * dt;
@@ -177,11 +179,11 @@ function buildScenarioBundle(params: {
         // Car-following headway check against leader
         if (i > 0) {
           const leader = bucket[i - 1];
-          const gap = leader.s - veh.s - leader.length * 0.5 - veh.length * 0.5 - 2.8;
-          if (gap < 2.2) {
+          const gap = leader.s - veh.s - leader.length * 0.5 - veh.length * 0.5 - minBumperGap;
+          if (gap < 1.5) {
             targetSpeed = 0;
-          } else if (gap < 22) {
-            const safeV = Math.max(0, leader.v * 0.92 + (gap - 2.2) * 0.48);
+          } else if (gap < 24) {
+            const safeV = Math.max(0, leader.v * 0.9 + (gap - 1.5) * 0.45);
             targetSpeed = Math.min(targetSpeed, safeV);
           }
         }
@@ -190,7 +192,7 @@ function buildScenarioBundle(params: {
         for (let si = 0; si < lane.stopLines.length; si++) {
           const stopS = lane.stopLines[si];
           const distToStop = stopS - veh.s;
-          if (distToStop >= 0 && distToStop < 38) {
+          if (distToStop >= 0 && distToStop < 40) {
             if (!isSignalGreen(lane, si, t, busNearStop[si])) {
               if (distToStop < 3.6) targetSpeed = 0;
               else targetSpeed = Math.min(targetSpeed, (distToStop - 2.5) * 0.42);
@@ -203,6 +205,16 @@ function buildScenarioBundle(params: {
         if (targetSpeed > veh.v) veh.v = Math.min(targetSpeed, veh.v + accel * dt);
         else veh.v = Math.max(targetSpeed, veh.v - accel * dt);
         veh.s += veh.v * dt;
+
+        // Hard SUMO-style non-overlap invariant: never let a follower clip its leader's bumper
+        if (i > 0) {
+          const leader = bucket[i - 1];
+          const maxS = leader.s - leader.length * 0.5 - veh.length * 0.5 - minBumperGap;
+          if (veh.s > maxS) {
+            veh.s = maxS;
+            veh.v = Math.min(veh.v, leader.v);
+          }
+        }
       }
 
       // Remove exited vehicles
@@ -212,19 +224,22 @@ function buildScenarioBundle(params: {
         }
       }
 
-      // Spawn new vehicles if entrance is clear
+      // Spawn new vehicles only if entrance has full length-aware clearance
       const backVeh = bucket.length > 0 ? bucket[bucket.length - 1] : undefined;
-      if ((!backVeh || backVeh.s > 14) && rng() < lane.spawnRate * dt) {
+      if (rng() < lane.spawnRate * dt) {
         const picked = pickType();
-        vehicles.push({
-          id: nextId++,
-          laneIdx: li,
-          s: 1,
-          v: Math.min(lane.speedLimit * 0.65, lane.speedLimit * picked.factor),
-          length: picked.length,
-          vType: picked.vType,
-          maxSpeed: lane.speedLimit * picked.factor,
-        });
+        const requiredClear = (backVeh ? backVeh.length * 0.5 : 0) + picked.length * 0.5 + minBumperGap + 2.0;
+        if (!backVeh || backVeh.s - 1 >= requiredClear) {
+          vehicles.push({
+            id: nextId++,
+            laneIdx: li,
+            s: 1,
+            v: Math.min(lane.speedLimit * 0.65, lane.speedLimit * picked.factor),
+            length: picked.length,
+            vType: picked.vType,
+            maxSpeed: lane.speedLimit * picked.factor,
+          });
+        }
       }
     }
 
@@ -436,8 +451,8 @@ function createNycCorridorPair(): ScenarioPair {
     durationSec: 120,
     dt: 0.5,
     warmupSec: 10,
-    cycleSec: 60,
-    mainGreenSec: 40,
+    cycleSec: 46,
+    mainGreenSec: 22,
     greenOffsetSec: 9, // matched progression speed
     transitPriority: true,
     seed: 2026042,
