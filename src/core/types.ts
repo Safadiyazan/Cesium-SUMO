@@ -35,6 +35,10 @@ export interface NetworkPark {
   pts: number[];
 }
 
+export interface NetworkJunction {
+  pts: number[];
+}
+
 export interface NetworkLane {
   id: string;
   /** Interleaved local meter offsets: [dx0, dy0, dx1, dy1, ...] */
@@ -91,6 +95,7 @@ export interface SumoVizManifest {
   kpis?: ScenarioKpis;
   network?: {
     lanes: NetworkLane[];
+    junctions?: NetworkJunction[];
     crosswalks?: NetworkCrosswalk[];
     signals?: NetworkSignal[];
     stopLines?: NetworkStopLine[];

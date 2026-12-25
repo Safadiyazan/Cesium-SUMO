@@ -237,6 +237,7 @@ class NetData:
     proj_parameter: str
     xy_to_lonlat: Optional[Callable[[float, float], Optional[tuple[float, float]]]]
     lanes: list[dict[str, object]]
+    junctions: list[dict[str, object]]
     crosswalks: list[dict[str, object]]
     signals: list[dict[str, float]]
     stop_lines: list[dict[str, object]]
@@ -389,6 +390,7 @@ def parse_net_xml(net_path: Path) -> NetData:
     raw_lanes: list[tuple[str, list[tuple[float, float]], Optional[float], Optional[float]]] = []
     raw_crosswalks: list[tuple[list[tuple[float, float]], Optional[float]]] = []
     raw_signals: list[tuple[float, float]] = []
+    raw_junctions: list[list[tuple[float, float]]] = []
 
     raw_fh, safe_stream = _open_xml_safe(net_path)
     try:
@@ -422,16 +424,28 @@ def parse_net_xml(net_path: Path) -> NetData:
                     fn = elem.attrib.get("function", "")
                     in_internal_edge = fn == "internal"
                     in_crossing_edge = fn == "crossing"
-                elif tag == "junction" and elem.attrib.get("type") == "traffic_light":
-                    jx_s = elem.attrib.get("x")
-                    jy_s = elem.attrib.get("y")
-                    if jx_s is not None and jy_s is not None:
-                        try:
-                            jx, jy = float(jx_s), float(jy_s)
-                            if math.isfinite(jx) and math.isfinite(jy):
-                                raw_signals.append((jx, jy))
-                        except ValueError:
-                            pass
+                elif tag == "junction":
+                    jtype = elem.attrib.get("type", "")
+                    if jtype == "traffic_light":
+                        jx_s = elem.attrib.get("x")
+                        jy_s = elem.attrib.get("y")
+                        if jx_s is not None and jy_s is not None:
+                            try:
+                                jx, jy = float(jx_s), float(jy_s)
+                                if math.isfinite(jx) and math.isfinite(jy):
+                                    raw_signals.append((jx, jy))
+                            except ValueError:
+                                pass
+                    if jtype != "internal" and len(raw_junctions) < 1500:
+                        jshape = elem.attrib.get("shape", "")
+                        if jshape:
+                            jcoords: list[tuple[float, float]] = []
+                            for tok in jshape.strip().split():
+                                pt = _parse_float_pair(tok)
+                                if pt is not None:
+                                    jcoords.append(pt)
+                            if len(jcoords) >= 3:
+                                raw_junctions.append(jcoords)
             else:
                 if tag == "lane" and in_crossing_edge and len(raw_crosswalks) < 2000:
                     shape_str = elem.attrib.get("shape", "")
@@ -596,6 +610,17 @@ def parse_net_xml(net_path: Path) -> NetData:
             if len(stop_lines_out) >= 1200:
                 break
 
+    junctions_out: list[dict[str, object]] = []
+    for jcoords in raw_junctions:
+        pts_flat = []
+        for x, y in jcoords:
+            res = _proj_pt(x, y)
+            if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
+                pts_flat.append(round(res[0], 2))
+                pts_flat.append(round(res[1], 2))
+        if len(pts_flat) >= 6:
+            junctions_out.append({"pts": pts_flat})
+
     return NetData(
         coord_mode=coord_mode,
         origin_lon=origin_lon,
@@ -607,6 +632,7 @@ def parse_net_xml(net_path: Path) -> NetData:
         proj_parameter=proj_parameter,
         xy_to_lonlat=xy_to_lonlat,
         lanes=lanes_out,
+        junctions=junctions_out,
         crosswalks=crosswalks_out,
         signals=signals_out,
         stop_lines=stop_lines_out,
@@ -948,6 +974,8 @@ def convert_fcd_to_sumoviz(
     flags = 0
     if lanes_out:
         net_manifest: dict[str, object] = {"lanes": lanes_out}
+        if net_data is not None and net_data.junctions:
+            net_manifest["junctions"] = net_data.junctions
         if net_data is not None and net_data.crosswalks:
             net_manifest["crosswalks"] = net_data.crosswalks
         if net_data is not None and net_data.signals:

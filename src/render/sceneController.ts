@@ -174,6 +174,7 @@ export class SceneController {
   private frameSeq = 0;
 
   private lanePaths: LanePathDatum[] = [];
+  private junctionPolygons: ParkDatum[] = [];
   private crosswalkStripes: CrosswalkStripeDatum[] = [];
   private signalPoints: SignalDatum[] = [];
   private stopLines: StopLineDatum[] = [];
@@ -414,6 +415,7 @@ export class SceneController {
 
     this.boundsMeters = this.computeMeterBounds(bundle);
     this.lanePaths = this.buildLanePathData(bundle);
+    this.junctionPolygons = this.buildJunctionData(bundle);
     this.crosswalkStripes = this.buildCrosswalkStripes(bundle);
     this.signalPoints = this.buildSignalData(bundle);
     this.stopLines = this.buildStopLineData(bundle);
@@ -750,6 +752,25 @@ export class SceneController {
     return out;
   }
 
+  private buildJunctionData(bundle: SumoVizBundle): ParkDatum[] {
+    const junctions = bundle.manifest.network?.junctions;
+    if (!junctions || junctions.length === 0) return [];
+    const out: ParkDatum[] = [];
+    for (const j of junctions) {
+      const pts = j.pts;
+      if (pts.length < 6) continue;
+      const polygon: [number, number, number][] = [];
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
+        polygon.push([lon, lat, 0.25]);
+      }
+      if (polygon.length >= 3) {
+        out.push({ polygon });
+      }
+    }
+    return out;
+  }
+
   private buildCrosswalkStripes(bundle: SumoVizBundle): CrosswalkStripeDatum[] {
     const crosswalks = bundle.manifest.network?.crosswalks;
     if (!crosswalks || crosswalks.length === 0) return [];
@@ -942,8 +963,33 @@ export class SceneController {
           capRounded: true,
           jointRounded: true,
           pickable: false,
+          parameters: { depthWriteEnabled: false },
           updateTriggers: { getColor: [this.theme] },
-        }),
+        })
+      );
+    }
+
+    if (this.junctionPolygons.length > 0) {
+      layers.push(
+        new PolygonLayer<ParkDatum>({
+          id: 'sumo-junction-casings',
+          data: this.junctionPolygons,
+          getPolygon: (d) => d.polygon,
+          filled: true,
+          stroked: true,
+          getFillColor: meta.roadCasingRgba,
+          getLineColor: meta.roadCasingRgba,
+          getLineWidth: 1.4,
+          lineWidthUnits: 'meters',
+          pickable: false,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: { getFillColor: [this.theme], getLineColor: [this.theme] },
+        })
+      );
+    }
+
+    if (this.lanePaths.length > 0) {
+      layers.push(
         new PathLayer<LanePathDatum>({
           id: 'sumo-lane-beds',
           data: this.lanePaths,
@@ -954,7 +1000,24 @@ export class SceneController {
           capRounded: true,
           jointRounded: true,
           pickable: false,
+          parameters: { depthWriteEnabled: false },
           updateTriggers: { getColor: [this.theme] },
+        })
+      );
+    }
+
+    if (this.junctionPolygons.length > 0) {
+      layers.push(
+        new PolygonLayer<ParkDatum>({
+          id: 'sumo-junction-beds',
+          data: this.junctionPolygons,
+          getPolygon: (d) => d.polygon,
+          filled: true,
+          stroked: false,
+          getFillColor: meta.roadRgba,
+          pickable: false,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: { getFillColor: [this.theme] },
         })
       );
     }
