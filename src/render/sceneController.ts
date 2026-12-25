@@ -59,8 +59,14 @@ interface PositionedVehicle {
 }
 
 interface LanePathDatum {
-  path: [number, number, number][];
+  casingPath: [number, number, number][];
+  bedPath: [number, number, number][];
   width: number;
+}
+
+interface JunctionDatum {
+  casingPolygon: [number, number, number][];
+  bedPolygon: [number, number, number][];
 }
 
 interface GridLineDatum {
@@ -174,7 +180,7 @@ export class SceneController {
   private frameSeq = 0;
 
   private lanePaths: LanePathDatum[] = [];
-  private junctionPolygons: ParkDatum[] = [];
+  private junctionPolygons: JunctionDatum[] = [];
   private crosswalkStripes: CrosswalkStripeDatum[] = [];
   private signalPoints: SignalDatum[] = [];
   private stopLines: StopLineDatum[] = [];
@@ -737,14 +743,17 @@ export class SceneController {
     for (const lane of lanes) {
       if (lane.pts.length < 4) continue;
       const pts = this.smoothLanePts(lane.pts);
-      const path: [number, number, number][] = [];
+      const casingPath: [number, number, number][] = [];
+      const bedPath: [number, number, number][] = [];
       for (let i = 0; i + 1 < pts.length; i += 2) {
         const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
-        path.push([lon, lat, 0.25]);
+        casingPath.push([lon, lat, 0.12]);
+        bedPath.push([lon, lat, 0.28]);
       }
-      if (path.length >= 2) {
+      if (bedPath.length >= 2) {
         out.push({
-          path,
+          casingPath,
+          bedPath,
           width: lane.width && Number.isFinite(lane.width) && lane.width > 0 ? lane.width : 3.2,
         });
       }
@@ -752,20 +761,22 @@ export class SceneController {
     return out;
   }
 
-  private buildJunctionData(bundle: SumoVizBundle): ParkDatum[] {
+  private buildJunctionData(bundle: SumoVizBundle): JunctionDatum[] {
     const junctions = bundle.manifest.network?.junctions;
     if (!junctions || junctions.length === 0) return [];
-    const out: ParkDatum[] = [];
+    const out: JunctionDatum[] = [];
     for (const j of junctions) {
       const pts = j.pts;
       if (pts.length < 6) continue;
-      const polygon: [number, number, number][] = [];
+      const casingPolygon: [number, number, number][] = [];
+      const bedPolygon: [number, number, number][] = [];
       for (let i = 0; i + 1 < pts.length; i += 2) {
         const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
-        polygon.push([lon, lat, 0.25]);
+        casingPolygon.push([lon, lat, 0.12]);
+        bedPolygon.push([lon, lat, 0.28]);
       }
-      if (polygon.length >= 3) {
-        out.push({ polygon });
+      if (bedPolygon.length >= 3) {
+        out.push({ casingPolygon, bedPolygon });
       }
     }
     return out;
@@ -810,10 +821,10 @@ export class SceneController {
           const c3 = metersToLonLat(cx - ax + nx, cy - ay + ny, this.anchorLon, this.anchorLat);
           stripes.push({
             polygon: [
-              [c0[0], c0[1], 0.27],
-              [c1[0], c1[1], 0.27],
-              [c2[0], c2[1], 0.27],
-              [c3[0], c3[1], 0.27],
+              [c0[0], c0[1], 0.36],
+              [c1[0], c1[1], 0.36],
+              [c2[0], c2[1], 0.36],
+              [c3[0], c3[1], 0.36],
             ],
           });
           if (stripes.length >= 6000) return stripes;
@@ -846,8 +857,8 @@ export class SceneController {
       const p1 = metersToLonLat(pts[2], pts[3], this.anchorLon, this.anchorLat);
       out.push({
         path: [
-          [p0[0], p0[1], 0.29],
-          [p1[0], p1[1], 0.29],
+          [p0[0], p0[1], 0.4],
+          [p1[0], p1[1], 0.4],
         ],
         axis: sl.axis === 1 ? 1 : 0,
       });
@@ -956,7 +967,7 @@ export class SceneController {
         new PathLayer<LanePathDatum>({
           id: 'sumo-lane-casings',
           data: this.lanePaths,
-          getPath: (d) => d.path,
+          getPath: (d) => d.casingPath,
           getColor: meta.roadCasingRgba,
           getWidth: (d) => d.width + 1.4,
           widthUnits: 'meters',
@@ -971,10 +982,10 @@ export class SceneController {
 
     if (this.junctionPolygons.length > 0) {
       layers.push(
-        new PolygonLayer<ParkDatum>({
+        new PolygonLayer<JunctionDatum>({
           id: 'sumo-junction-casings',
           data: this.junctionPolygons,
-          getPolygon: (d) => d.polygon,
+          getPolygon: (d) => d.casingPolygon,
           filled: true,
           stroked: true,
           getFillColor: meta.roadCasingRgba,
@@ -993,7 +1004,7 @@ export class SceneController {
         new PathLayer<LanePathDatum>({
           id: 'sumo-lane-beds',
           data: this.lanePaths,
-          getPath: (d) => d.path,
+          getPath: (d) => d.bedPath,
           getColor: meta.roadRgba,
           getWidth: (d) => d.width + 0.15,
           widthUnits: 'meters',
@@ -1008,10 +1019,10 @@ export class SceneController {
 
     if (this.junctionPolygons.length > 0) {
       layers.push(
-        new PolygonLayer<ParkDatum>({
+        new PolygonLayer<JunctionDatum>({
           id: 'sumo-junction-beds',
           data: this.junctionPolygons,
-          getPolygon: (d) => d.polygon,
+          getPolygon: (d) => d.bedPolygon,
           filled: true,
           stroked: false,
           getFillColor: meta.roadRgba,
@@ -1151,7 +1162,7 @@ export class SceneController {
               data: buckets[code],
               mesh: VEHICLE_SHADOW_MESHES[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
               sizeScale: 1,
-              getPosition: (d) => [d.lon, d.lat, 0.34],
+              getPosition: (d) => [d.lon, d.lat, 0.44],
               getOrientation: (d) => [0, -d.headingDeg, 0],
               getColor: shadowColor,
               material: false,
@@ -1172,7 +1183,7 @@ export class SceneController {
             // luma.gl Geometry wraps bare Uint16Array indices at runtime; SimpleMeshLayer's TS Mesh type expects MeshAttribute
             mesh: this.activeMeshes[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
             sizeScale: 1,
-            getPosition: (d) => [d.lon, d.lat, 0.4],
+            getPosition: (d) => [d.lon, d.lat, 0.48],
             getOrientation: (d) => [0, -d.headingDeg, 0],
             getColor: resolveColor,
             material: meshMaterial,
