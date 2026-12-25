@@ -319,7 +319,7 @@ export class AppShell {
 
     hudTopLeft.append(brandBar, this.liveKpiStrip);
 
-    // Top-Right Google-style Tools Pill (3 clean actions)
+    // Top-Right Compact Tools Pill (3 clean actions)
     const hudTopRight = el('div', 'hud-top-right');
     const actionBar = el('div', 'action-bar float-surface');
 
@@ -462,7 +462,7 @@ export class AppShell {
       colorGroup
     );
 
-    // Google Earth-style Bottom-Right View & Camera Widget Stack
+    // Bottom-Right View & Camera Widget Stack
     const geControls = el('div', 'ge-controls');
     const stylePill = el('div', 'ge-pill float-surface');
     stylePill.setAttribute('role', 'group');

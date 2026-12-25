@@ -12,7 +12,7 @@
 
 *Architectural scale model meets Swiss transit cartography—3D clarity that persuades.*
 
-**SUMO Lens** pairs a Swiss-precision **Zurich HB / Bahnhofstrasse / Limmatquai** flagship experience with a **Figma-style urban network** (sidewalk/curb casings, lane beds/dividers, pedestrian crosswalks, traffic signal dots, and green parks) rendered consistently across **Paper 3D**, **Slate 3D**, and **Blueprint 3D**.
+**SUMO Lens** pairs a Swiss-precision **Zurich HB / Bahnhofstrasse / Limmatquai** flagship experience with a **architectural vector urban network** (sidewalk/curb casings, lane beds/dividers, pedestrian crosswalks, traffic signal dots, and green parks) rendered consistently across **Paper 3D**, **Slate 3D**, and **Blueprint 3D**.
 
 The semantic color architecture is anchored on Yazan Safadi's thesis motif—*"PhD | Transit and control the traffic as the heart transports the blood and oxygen"*:
 - **Dark Red (`#A50E0E`)**: Congestion / stopped flow / rail & tram corridors
@@ -54,7 +54,7 @@ All surface and ink ratios below are verified via WCAG 2.1 relative luminance ag
 
 *(Zero purple gradients anywhere across all themes; zero raw `#FFFFFF` glare backgrounds in light mode.)*
 
-### Google Dark Red / Green / Blue Data & 6-Class Agent Scales
+### Deep Red / Green / Blue Data & 6-Class Agent Scales
 
 - **Sequential Speed Ramp (`v / v_ff` at stops `[0, 0.4, 0.75, 1.0]`):**
   - `Paper` / `Blueprint`: `#A50E0E` (congested / stopped) → `#B06000` (slow) → `#137333` (flowing) → `#174EA6` (free flow).
@@ -66,8 +66,8 @@ All surface and ink ratios below are verified via WCAG 2.1 relative luminance ag
     - `0: Car` `#174EA6` (`6.06:1`) · `1: Bus` `#B06000` (`3.59:1`) · `2: Truck` `#3C4043` (`8.08:1`) · `3: Bike` `#137333` (`4.60:1`) · `4: Pedestrian` `#0D652D` (`5.56:1`, upright silhouette + smaller dot radius) · `5: Rail / Tram` `#A50E0E` (`6.07:1`).
   - `Slate` on `#232A36`:
     - `0: Car` `#8AB4F8` (`6.84:1`) · `1: Bus` `#FDD663` (`10.29:1`) · `2: Truck` `#BDC1C6` (`7.97:1`) · `3: Bike` `#81C995` (`7.36:1`) · `4: Pedestrian` `#5BB974` (`5.93:1`) · `5: Rail / Tram` `#F28B82` (`6.04:1`).
-- **Figma-Style Urban Network Layers (Consistent Across `Paper`, `Slate`, & `Blueprint 3D`):**
-  - **Sidewalk & Curb Casings:** Recessed stone (`#BDC1C6`, `Paper`), Google Dark Blue drafting outline (`#174EA6` alpha, `Blueprint`), and muted slate (`Slate`) edging around asphalt lane beds.
+- **Architectural Vector Urban Network Layers (Consistent Across `Paper`, `Slate`, & `Blueprint 3D`):**
+  - **Sidewalk & Curb Casings:** Recessed stone (`#BDC1C6`, `Paper`), Deep Blue drafting outline (`#174EA6` alpha, `Blueprint`), and muted slate (`Slate`) edging around asphalt lane beds.
   - **Lane Beds & Dividers:** Crisp centerline/lane markings (`laneDividerRgba`) over uniform road polygons.
   - **Pedestrian Crosswalks:** Zebra-stripe vector bars (`crosswalkRgba`) at intersection approaches aligned to SUMO crossing/walkingarea geometry.
   - **Traffic Signal Dots:** Compact junction phase markers (`signalRgba`) without visual bloom.
@@ -79,7 +79,7 @@ All surface and ink ratios below are verified via WCAG 2.1 relative luminance ag
 
 - **UI & Titles:** `Inter` (`400`, `500`, `600`, `700`) with system geometric sans fallback.
 - **Clocks, KPIs & Numeric Badges:** `JetBrains Mono` with `font-variant-numeric: tabular-nums` (`MM:SS.S` / `HH:MM:SS`) so ticking timestamps never jitter horizontally.
-- **Chrome Budget:** Top-left identity/scenario pill (`Control (A)` / `Exp (B)`), top-right compact theme + basemap toggle (OpenFreeMap 3D / Google Maps 2D & Satellite) + Wizard (`W`) + Export (`E`) cluster, bottom floating scrubber + Google Earth-style camera presets, right A/B Experiment Scorecard drawer collapsed by default during playback and recording.
+- **Chrome Budget:** Top-left identity/scenario pill (`Control (A)` / `Exp (B)`), top-right compact theme + basemap toggle (OpenFreeMap 3D / Google Maps 2D & Satellite) + Wizard (`W`) + Export (`E`) cluster, bottom floating scrubber + floating camera presets, right A/B Experiment Scorecard drawer collapsed by default during playback and recording.
 
 ---
 
@@ -89,7 +89,7 @@ All surface and ink ratios below are verified via WCAG 2.1 relative luminance ag
 | :--- | :--- | :--- |
 | **1. Empty / First Run** | Loads built-in **Zurich, Switzerland — Zurich HB / Bahnhofstrasse / Limmatquai** OSM A/B demo (`?demo=zurich-corridor`) with trams/rail and pedestrians, zero login gate; subtle drop-zone hint (*"Drop `.sumoviz` or `.net.xml` + `.fcd.xml` — never uploaded."*). | Watch immediately, switch to **3×3 Grid** (`?demo=blueprint-grid`), or drag local files into `Control (A)` / `Exp (B)`. |
 | **2. Loading / Parsing** | Non-blocking progress pill with phase label (`Reading network…`, `Streaming FCD…`, `Decompressing…`) and tabular record counter. | Keep interacting or cancel oversized import. |
-| **3. Active Playback** | Smooth 3D LOD playback (`SimpleMeshLayer` ≥ zoom `15.5` ↔ `ScatterplotLayer` < `15.0`) across all 6 agent classes, Figma-style sidewalks/crosswalks/signals/parks, live tabular clock, Google LE-style A/B pill + `seedCount` provenance. | Scrub, adjust speed, toggle Google 2D/Satellite or theme/camera, open scorecard (`I`), export trimmed clip (`E`). |
+| **3. Active Playback** | Smooth 3D LOD playback (`SimpleMeshLayer` ≥ zoom `15.5` ↔ `ScatterplotLayer` < `15.0`) across all 6 agent classes, architectural vector sidewalks/crosswalks/signals/parks, live tabular clock, A/B delta pill + `seedCount` provenance. | Scrub, adjust speed, toggle Google 2D/Satellite or theme/camera, open scorecard (`I`), export trimmed clip (`E`). |
 | **4. Degraded / Fallback** | Offline/blocked tiles or Demo Key cap (`6` errors / `8 s`) → auto-switch to **Blueprint 3D** floor with full urban network geometry intact; WebGL context loss pauses orbit and shows restore prompt; missing `MediaRecorder` switches export CTA to PNG snapshot. | Continue presenting uninterrupted; optionally retry online basemap or download PNG. |
 | **5. Error / Guardrail** | Structured human-readable banner (`XXE_FORBIDDEN`, `OVER_BUDGET_USE_COLAB`, `DECOMPRESSION_BOMB`, `BAD_MAGIC`, `UNSUPPORTED_SCHEMA`, `MALFORMED_XML`) with redacted tokens (`[REDACTED]`). | Direct recovery link to offline CLI windowing/subsampling or Form-based Colab runner; previous valid scenario stays intact. |
 
@@ -101,7 +101,7 @@ Implemented verbatim via Canvas 2D `fillText` in [`src/export/exporter.ts`](../s
 
 - **Safe Margins:** `safeX = round(width * 0.05)`, `safeY = round(height * 0.05)` (`64×36 px` at 720p, `96×54 px` at 1080p), ensuring zero clipping on conference projectors, TVs, and slide embeds.
 - **Top-Left Panel:** Scenario title + uppercase arm tag pill (`Control (A)` / `Exp (B)`) + seed provenance pill (`1 seed` / `N seeds`).
-- **Bottom-Left Panel:** 4-stop Google Dark Red → Amber → Dark Green → Dark Blue speed gradient bar (`0%`, `50%`, `v_ff km/h`) with label `SPEED (% OF FREE-FLOW)`.
+- **Bottom-Left Panel:** 4-stop Deep Red → Amber → Dark Green → Dark Blue speed gradient bar (`0%`, `50%`, `v_ff km/h`) with label `SPEED (% OF FREE-FLOW)`.
 - **Bottom-Right Panel:** Tabular monospace strip — `SIM TIME` (`MM:SS.S` / `HH:MM:SS` + `Nx`), `SPACE-MEAN` (`km/h`), and `HALTED` (count).
 - **Trim & Scale Factor:** `Start (s)` / `End (s)` range trim; `clamp(width / 1280, 0.7, 1.5)` keeps text crisp from compact embeds to 4K decks.
 

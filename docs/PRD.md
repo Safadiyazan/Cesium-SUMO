@@ -10,10 +10,10 @@
 
 ## 1. Executive Summary (BLUF)
 
-**SUMO Lens** is the open-science, zero-backend, zero-barrier successor to `Cesium-SUMO` (which required a Cesium ion `token.js`, Node + webpack, Python Flask + `flask_cors`, MATLAB-compatible Python 3.7, and custom GLBs). It turns raw [Eclipse SUMO](https://eclipse.dev/sumo/) simulations into architectural 3D playbacks, **Google LE-style A/B experiment scorecards**, and **16:9 conference- and grant-ready video clips** inside a static client-side app—paired with a **zero-dependency offline Python CLI** (`tools/sumo_to_sumoviz.py`) and an **easy Form-based Google Colab companion** (`colab/sumo_runner.ipynb`).
+**SUMO Lens** is the open-science, zero-backend, zero-barrier successor to `Cesium-SUMO` (which required a Cesium ion `token.js`, Node + webpack, Python Flask + `flask_cors`, MATLAB-compatible Python 3.7, and custom GLBs). It turns raw [Eclipse SUMO](https://eclipse.dev/sumo/) simulations into architectural 3D playbacks, **A/B experiment scorecards**, and **16:9 conference- and grant-ready video clips** inside a static client-side app—paired with a **zero-dependency offline Python CLI** (`tools/sumo_to_sumoviz.py`) and an **easy Form-based Google Colab companion** (`colab/sumo_runner.ipynb`).
 
 **Core Falsifiable Hypothesis:**  
-If we deliver a zero-install static 3D visualizer accepting both raw SUMO XML and compact `.sumoviz` v1 SoA binary bundles with exact WGS84 ellipsoidal alignment, 6 multimodal agent classes, Google LE-style A/B guardrails, and 16:9 broadcast clip export, then traffic researchers, engineers, and policy makers can move from simulation output to a credible conference demo or grant briefing in **≤ 2 minutes** with **\$0 hosting cost** and **0 uploaded files**.
+If we deliver a zero-install static 3D visualizer accepting both raw SUMO XML and compact `.sumoviz` v1 SoA binary bundles with exact WGS84 ellipsoidal alignment, 6 multimodal agent classes, A/B guardrails, and 16:9 broadcast clip export, then traffic researchers, engineers, and policy makers can move from simulation output to a credible conference demo or grant briefing in **≤ 2 minutes** with **\$0 hosting cost** and **0 uploaded files**.
 
 ---
 
@@ -25,9 +25,9 @@ If we deliver a zero-install static 3D visualizer accepting both raw SUMO XML an
 | :--- | :--- | :--- |
 | **Runtime** | Node + webpack + Python Flask + `flask_cors` (Python 3.7) | Pure static Vite bundle (GitHub Pages) |
 | **Auth / Cost** | Mandatory Cesium ion token (`token.js`) | `$0` unlimited OpenFreeMap 3D default + optional Google Maps JS API 2D/Satellite toggle (no-billing Demo Key, 100 loads/day) or BYO key |
-| **3D Paradigm & Assets** | Heavy globe + terrain overhead + custom GLBs (`YS_Car.glb`, `YS_Bus.glb`, `YS_Train.glb`, `YS_Human.glb`, `YS_Drone.glb`, `YS_VTOL.glb`) | MapLibre OSM 3D + Figma-style urban network (sidewalks, lane beds, crosswalks, signal dots, parks) + 6 modular agent classes (`0..5`), with future legacy GLB/OBJ loader path |
+| **3D Paradigm & Assets** | Heavy globe + terrain overhead + custom GLBs (`YS_Car.glb`, `YS_Bus.glb`, `YS_Train.glb`, `YS_Human.glb`, `YS_Drone.glb`, `YS_VTOL.glb`) | MapLibre OSM 3D + architectural vector urban network (sidewalks, lane beds, crosswalks, signal dots, parks) + 6 modular agent classes (`0..5`), with future legacy GLB/OBJ loader path |
 | **Heavy Runs** | Local Python/MATLAB environment | Offline stdlib CLI (`tools/sumo_to_sumoviz.py`) + 5-step Form-based Colab runner (`colab/sumo_runner.ipynb`) |
-| **Decision Value** | Visualization prototype only | Google LE-style A/B Experiment Scorecard (7 metrics + 3 guardrails), 16:9 clip export |
+| **Decision Value** | Visualization prototype only | A/B Experiment Scorecard (7 metrics + 3 guardrails), 16:9 clip export |
 
 ### Target Personas & Jobs-to-be-Done (JTBD)
 
@@ -45,9 +45,9 @@ If we deliver a zero-install static 3D visualizer accepting both raw SUMO XML an
 - **Zero-install static delivery with Zurich flagship demo:** Immediate interactive playback on load centered on **Zurich, Switzerland** (**Zurich HB / Bahnhofstrasse / Limmatquai**, real Eclipse SUMO 1.18 OSM A/B with **trams/rail** and **pedestrians**), alongside the **3×3 Grid** (Real SUMO) sample via strict static `?demo=` allowlist (`zurich-corridor`, `blueprint-grid`).
 - **Dual ingestion & 6 multimodal agent classes (`0..5`):** Streaming Web Worker for raw `.net.xml` + `.fcd.xml` and compact `.sumoviz` v1 SoA binary bundles supporting `0: car`, `1: bus`, `2: truck`, `3: bike`, `4: pedestrian` (`<person>`), and `5: rail` (tram/train/metro/subway), front-bumper origin aligned to Eclipse SUMO 1.18 defaults.
 - **Exact WGS84 ellipsoidal projection (`< 0.1 m` city-scale accuracy):** Shared meridional ($R_M$) and prime-vertical ($R_N$) projection across TypeScript (`src/core/sumoviz.ts`) and Python (`tools/sumo_to_sumoviz.py`) so `10 km × 10 km` urban networks align cleanly without spherical drift.
-- **Figma-style urban network & Google Dark Green / Blue / Red palette:** Sidewalk/curb casings, lane beds/dividers, pedestrian crosswalks, traffic signal dots, and green parks rendered consistently across **Paper 3D**, **Slate 3D**, and **Blueprint 3D**—anchored on *"PhD | Transit and control the traffic as the heart transports the blood and oxygen"* (`#A50E0E` congestion/rail, `#137333` flow/active mobility/parks, `#174EA6` free-flow/transit cars).
+- **architectural vector urban network & Deep Green / Blue / Red palette:** Sidewalk/curb casings, lane beds/dividers, pedestrian crosswalks, traffic signal dots, and green parks rendered consistently across **Paper 3D**, **Slate 3D**, and **Blueprint 3D**—anchored on *"PhD | Transit and control the traffic as the heart transports the blood and oxygen"* (`#A50E0E` congestion/rail, `#137333` flow/active mobility/parks, `#174EA6` free-flow/transit cars).
 - **Dual basemap flexibility:** Unlimited zero-key **OpenFreeMap 3D** default plus **Google Maps JS API 2D/Satellite toggle** (works with the no-billing Maps Demo Key, 100 loads/day) and fail-closed BYO key support.
-- **Generic Google LE-style A/B Experiment Scorecard:** `Control (A)` vs. `Exp (B)` comparison table (`SMS`, `P50 Speed`, `P90 Speed`, `Halted`, `Delay`, `BTI`, `Peak Veh`) with `Swap A ↔ B`, `Clear Arm B`, **exposure symmetry**, **seed replicate**, and **teleport** guardrails.
+- **Generic A/B Experiment Scorecard:** `Control (A)` vs. `Exp (B)` comparison table (`SMS`, `P50 Speed`, `P90 Speed`, `Halted`, `Delay`, `BTI`, `Peak Veh`) with `Swap A ↔ B`, `Clear Arm B`, **exposure symmetry**, **seed replicate**, and **teleport** guardrails.
 - **Form-based Colab & offline CLI workflow:** 5-step Colab notebook (`Imports`, `Helpers`, `Configure Scenario` Form/CLI, `Run`, `Download`) for public OSM/TraCI runs; stdlib-only CLI (`tools/sumo_to_sumoviz.py`) for NDA/DOT networks.
 - **Persuasion-ready export:** 16:9 `MediaRecorder` clip export (MP4 H.264 probe → WebM VP9/VP8 → WebM) + PNG snapshot with `Start (s)`/`End (s)` trimming and 5% broadcast safe-zone HUD.
 
@@ -74,7 +74,7 @@ Additional safety bounds: `MAX_FCD_BYTES = 350 MB` (raw `.fcd.xml`), `MAX_NET_BY
 
 ---
 
-## 5. Analytical Rigor & Google LE-Style A/B Scorecard
+## 5. Analytical Rigor & A/B Scorecard
 
 - **Space-Mean Speed (Edie / HCM):**
   $$v_{\mathrm{SMS}} = \frac{\mathrm{VKT}}{\mathrm{VHT}} = \frac{\sum_i v_i \cdot \Delta t_i}{\sum_i \Delta t_i}$$
@@ -98,7 +98,7 @@ Additional safety bounds: `MAX_FCD_BYTES = 350 MB` (raw `.fcd.xml`), `MAX_NET_BY
 
 ## 7. Prioritized Roadmap (P0–P2)
 
-- **P0 — Shipped Core:** Dual `.sumoviz` v1 / streaming XML ingestion; Zurich flagship + 3×3 Grid demos; WGS84 ellipsoidal ($R_M$, $R_N$) projection; 6 agent classes (`car`, `bus`, `truck`, `bike`, `pedestrian`, `rail`); Figma-style urban network across `Paper`, `Slate`, & `Blueprint` 3D; OpenFreeMap 3D + Google Maps 2D/Satellite toggle; Google LE-style A/B scorecard; 16:9 `MediaRecorder` MP4/WebM + PNG export; offline Python CLI; 5-step Form-based Google Colab runner; CI gate + GitHub Pages deploy.
+- **P0 — Shipped Core:** Dual `.sumoviz` v1 / streaming XML ingestion; Zurich flagship + 3×3 Grid demos; WGS84 ellipsoidal ($R_M$, $R_N$) projection; 6 agent classes (`car`, `bus`, `truck`, `bike`, `pedestrian`, `rail`); architectural vector urban network across `Paper`, `Slate`, & `Blueprint` 3D; OpenFreeMap 3D + Google Maps 2D/Satellite toggle; A/B scorecard; 16:9 `MediaRecorder` MP4/WebM + PNG export; offline Python CLI; 5-step Form-based Google Colab runner; CI gate + GitHub Pages deploy.
 - **P1 — Next Iteration:** Optional custom GLB/OBJ mesh loader referencing legacy assets from `v0-cesium-legacy/frontend/public/glbs/` (`YS_Car.glb`, `YS_Bus.glb`, `YS_Train.glb`, `YS_Human.glb`, `YS_Drone.glb`, `YS_VTOL.glb`); synchronized dual-pane A/B split-screen viewport; frame-exact WebCodecs MP4 / GIF export; saved camera keyframe story mode; `Exp (B) − Control (A)` edge delta heatmap; multi-seed mean ± CI aggregation in CLI.
 - **P2 — Exploration:** Optional photorealistic 3D Tiles adapter; stripped-down SUMO-in-WASM classroom demo spike.
 

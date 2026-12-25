@@ -1075,7 +1075,7 @@ a:focus-visible {
   font-weight: 600;
 }
 
-/* Google Earth-style Bottom-Right View & Camera Stack */
+/* Bottom-Right View & Camera Stack */
 .ge-controls {
   position: fixed;
   right: 16px;

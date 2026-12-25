@@ -25,13 +25,13 @@ TIER 1 — Browser (Private, Zero Install)      OFFLINE CLI (NDA / DOT)         
                            ├── 16B header ("SVIZ") + 4B-aligned UTF-8 manifest
                            ├── WGS84 ellipsoidal Float32 offsets (dxMeters, dyMeters; <0.1m / 10km)
                            ├── 6 agent classes (0..5: car, bus, truck, bike, pedestrian, rail)
-                           ├── Edie/HCM KPIs + Google LE A/B scorecard + 3 guardrails
+                           ├── Edie/HCM KPIs + A/B scorecard + 3 guardrails
                            └── coordMode: "wgs84" (OpenFreeMap 3D / Google 2D+Sat) | "local_xy" (Blueprint 3D)
                                        │
                                        ▼
                          [SceneController: MapLibre + Deck.gl]
                            ├── BasemapAdapter (osm-free default | google-maps 2D/Sat Demo/BYO | mapbox-byo | custom-byo)
-                           ├── Figma-style urban layers (sidewalks, lane beds, crosswalks, signals, parks) across ALL themes
+                           ├── architectural vector urban layers (sidewalks, lane beds, crosswalks, signals, parks) across ALL themes
                            ├── Tile circuit-breaker (6 errors / 8s -> Blueprint 3D)
                            ├── LOD hysteresis (3D meshes >= 15.5 | Dots < 15.0)
                            └── Shortest-arc heading lerp + teleport jump guard
@@ -125,7 +125,7 @@ so SUMO spawn/teleport jumps never streak agents through buildings.
 
 ---
 
-## 4. Analytical KPI Engine & Google LE-Style A/B Scorecard (`src/core/kpis.ts`)
+## 4. Analytical KPI Engine & A/B Scorecard (`src/core/kpis.ts`)
 
 - **Space-Mean Speed (Edie / HCM):** `v_sms = VKT / VHT = sum(v_i * dt_i) / sum(dt_i)` (strictly post-warmup: `t >= warmupSec`).
 - **7 Scorecard Metrics (`Control (A)` vs `Exp (B)`):**
@@ -146,7 +146,7 @@ so SUMO spawn/teleport jumps never streak agents through buildings.
   - **OpenFreeMap 3D (default):** Unlimited zero-key vector tiles (`https://tiles.openfreemap.org/planet`) with extruded OSM `fill-extrusion` buildings (`Paper`, `Slate`).
   - **Google Maps JS API 2D/Satellite toggle:** Works with the built-in no-billing **Maps Demo Key** (`100` loads/day quota) or user-supplied BYO key for Roadmap / Satellite imagery alongside `Paper` / `Slate`.
   - **BYO Mapbox / Custom HTTPS Style / Blueprint 3D:** `Blueprint 3D` runs 100% offline with zero network requests.
-- **Figma-Style Urban Network Layers** (`src/render/sceneController.ts` + `src/render/palettes.ts`):
+- **Architectural Vector Urban Network Layers** (`src/render/sceneController.ts` + `src/render/palettes.ts`):
   - Renders **sidewalk/curb casings**, **lane beds & dividers**, **pedestrian crosswalks**, **traffic signal dots**, and **green parks** consistently across **Paper 3D**, **Slate 3D**, and **Blueprint 3D**.
   - Color architecture derived from *"PhD | Transit and control the traffic as the heart transports the blood and oxygen"*: `#A50E0E` (congestion / rail), `#137333` (flow / active mobility / parks), `#174EA6` (free-flow / transit cars).
 - **6 Modular Agent Classes (`0..5`) & Legacy GLB Path** (`src/render/vehicleMeshes.ts`):

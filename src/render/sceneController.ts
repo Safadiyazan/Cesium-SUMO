@@ -320,7 +320,7 @@ export class SceneController {
       this.gmapsMap.setMapTypeId(this.theme === 'slate' ? 'satellite' : 'roadmap');
     }
     this.gmapsEnabled = true;
-    // Switch MapLibre to a transparent base so deck.gl 3D vehicles & Figma roads float directly over Google Maps
+    // Switch MapLibre to a transparent base so deck.gl 3D vehicles & vector road layers float directly over Google Maps
     this.map.setStyle({ version: 8, name: 'Transparent Overlay', sources: {}, layers: [] });
     this.map.setPitch(0);
     this.map.setBearing(0);

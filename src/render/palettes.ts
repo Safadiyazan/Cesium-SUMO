@@ -20,21 +20,21 @@ export const DELTA_RAMP: DeltaRamp = {
 export const SPEED_RAMP_STOPS = [0, 0.4, 0.75, 1] as const;
 
 const SPEED_RAMP_HEX: Record<ThemeId, readonly [string, string, string, string]> = {
-  // Google Dark Red (congestion) -> Amber -> Dark Green (flow/oxygen) -> Dark Blue (free-flow)
+  // Deep Red (congestion) -> Amber -> Deep Green (flow/oxygen) -> Deep Blue (free-flow)
   paper: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
   blueprint: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
   slate: ['#F28B82', '#FDD663', '#81C995', '#8AB4F8'],
 };
 
 const VEHICLE_CLASS_HEX: Record<ThemeId, Record<VehicleTypeCode, string>> = {
-  // "Transit and control the traffic as the heart transports blood and oxygen" — Google Deep Palette
+  // "Transit and control the traffic as the heart transports blood and oxygen" — High-Contrast Palette
   paper: {
-    0: '#174EA6', // car: Google Dark Blue
+    0: '#174EA6', // car: Deep Blue
     1: '#B06000', // bus: Transit Amber
     2: '#3C4043', // truck: Architectural Slate
-    3: '#137333', // bike: Google Dark Green
+    3: '#137333', // bike: Deep Green
     4: '#0D652D', // pedestrian: Deep Forest Green
-    5: '#A50E0E', // rail / tram / metro: Google Dark Red
+    5: '#A50E0E', // rail / tram / metro: Deep Red
   },
   blueprint: {
     0: '#174EA6',
@@ -84,11 +84,11 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
     backgroundHex: '#F7F6F2',
     roadHex: '#E5E3DD',
     roadRgba: [228, 226, 220, 248],
-    roadCasingRgba: [189, 193, 198, 255], // crisp Figma curb/sidewalk edge
+    roadCasingRgba: [189, 193, 198, 255], // crisp curb/sidewalk edge
     laneDividerRgba: [255, 255, 255, 235],
     crosswalkRgba: [255, 255, 255, 240],
-    signalRgba: [165, 14, 14, 235], // Dark Red signal node
-    parkFillRgba: [19, 115, 51, 38], // Soft Google Dark Green
+    signalRgba: [165, 14, 14, 235], // Deep Red signal node
+    parkFillRgba: [19, 115, 51, 38], // Soft Deep Green
     gridMinorRgba: [148, 163, 184, 58],
     gridMajorRgba: [100, 116, 139, 98],
     shadowRgba: [23, 30, 42, 68],
@@ -126,7 +126,7 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
     backgroundHex: '#EDF2F7',
     roadHex: '#E0E8F0',
     roadRgba: [220, 229, 239, 248],
-    roadCasingRgba: [23, 78, 166, 120], // Google Dark Blue drafting outline
+    roadCasingRgba: [23, 78, 166, 120], // Deep Blue drafting outline
     laneDividerRgba: [255, 255, 255, 235],
     crosswalkRgba: [255, 255, 255, 245],
     signalRgba: [165, 14, 14, 230],
