@@ -56,7 +56,7 @@ VEHICLE_SHARE_MULTIPLIER = {
     "truck": 7.0,
     "bike": 4.5,
     "pedestrian": 2.8,
-    "rail": 22.0,
+    "rail": 7.5,
 }
 VEHICLE_SPECS = {
     "car": ("passenger", "veh", "car"),

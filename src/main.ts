@@ -635,6 +635,7 @@ class SumoLensApp {
   private setCameraPreset(preset: CameraPreset): void {
     this.shell.setCameraPresetActive(preset);
     this.scene.setCameraPreset(preset);
+    this.shell.setGoogleMapsActive(this.scene.isGoogleMapsEnabled());
   }
 
   private togglePlay(): void {
@@ -972,7 +973,7 @@ class SumoLensApp {
 
   private renderSimulationFrame(): void {
     const vehicles = interpolateAtTime(this.activeBundle, this.simTimeSec, this.scratch);
-    this.scene.renderVehicles(vehicles);
+    this.scene.renderVehicles(vehicles, this.simTimeSec);
 
     let halted = 0;
     let speedSum = 0;

@@ -83,13 +83,17 @@ const FRAME_WINDOW_SIZE = 60;
 const ORBIT_DEG_PER_SEC = 7.5;
 const VEHICLE_TYPE_CODES: readonly VehicleTypeCode[] = [0, 1, 2, 3, 4, 5];
 
-interface CrosswalkDatum {
-  path: [number, number, number][];
-  width: number;
+interface CrosswalkStripeDatum {
+  polygon: [number, number, number][];
 }
 
 interface SignalDatum {
   pos: [number, number, number];
+}
+
+interface StopLineDatum {
+  path: [number, number, number][];
+  axis: 0 | 1;
 }
 
 interface ParkDatum {
@@ -170,12 +174,14 @@ export class SceneController {
   private frameSeq = 0;
 
   private lanePaths: LanePathDatum[] = [];
-  private crosswalkPaths: CrosswalkDatum[] = [];
+  private crosswalkStripes: CrosswalkStripeDatum[] = [];
   private signalPoints: SignalDatum[] = [];
+  private stopLines: StopLineDatum[] = [];
   private parkPolygons: ParkDatum[] = [];
   private gridLines: GridLineDatum[] = [];
   private staticLayers: Layer[] = [];
   private activeMeshes: Record<VehicleTypeCode, MeshGeometry> = { ...VEHICLE_MESHES };
+  private simTimeSec = 0;
 
   private gmapsDiv: HTMLDivElement | null = null;
   private gmapsMap: {
@@ -319,6 +325,9 @@ export class SceneController {
       if (this.gmapsDiv) this.gmapsDiv.style.display = 'none';
       this.containerEl.style.background = '';
       this.containerEl.style.zIndex = '';
+      this.map.setMaxPitch(75);
+      this.map.dragRotate.enable();
+      this.map.touchPitch.enable();
       this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
       this.rebuildStaticLayers();
       this.pushLayers();
@@ -360,14 +369,22 @@ export class SceneController {
       this.gmapsMap.setMapTypeId(this.theme === 'slate' ? 'satellite' : 'roadmap');
     }
     this.gmapsEnabled = true;
-    // Switch MapLibre to a transparent base so deck.gl 3D vehicles & vector road layers float directly over Google Maps
+    this.stopOrbit();
+    // Lock to strict 2D top-down plan view so Google Maps raster/roadmap tiles align 1:1 with deck.gl
     this.map.setStyle({ version: 8, name: 'Transparent Overlay', sources: {}, layers: [] });
     this.map.setPitch(0);
     this.map.setBearing(0);
+    this.map.setMaxPitch(0);
+    this.map.dragRotate.disable();
+    this.map.touchPitch.disable();
     this.syncGoogleMapsCamera();
     this.rebuildStaticLayers();
     this.pushLayers();
     return true;
+  }
+
+  isGoogleMapsEnabled(): boolean {
+    return this.gmapsEnabled;
   }
 
   private syncGoogleMapsCamera(): void {
@@ -397,8 +414,9 @@ export class SceneController {
 
     this.boundsMeters = this.computeMeterBounds(bundle);
     this.lanePaths = this.buildLanePathData(bundle);
-    this.crosswalkPaths = this.buildCrosswalkData(bundle);
+    this.crosswalkStripes = this.buildCrosswalkStripes(bundle);
     this.signalPoints = this.buildSignalData(bundle);
+    this.stopLines = this.buildStopLineData(bundle);
     this.parkPolygons = this.buildParkData(bundle);
     this.gridLines = this.buildGridLineData(this.boundsMeters);
     this.vehicles = [];
@@ -408,12 +426,15 @@ export class SceneController {
     this.pushLayers();
 
     if (fitCamera) {
-      this.setCameraPreset('hero');
+      this.setCameraPreset(this.gmapsEnabled ? 'plan' : 'hero');
     }
   }
 
-  renderVehicles(vehicles: InterpolatedVehicle[]): void {
+  renderVehicles(vehicles: InterpolatedVehicle[], simTimeSec?: number): void {
     if (this.destroyed) return;
+    if (simTimeSec !== undefined && Number.isFinite(simTimeSec)) {
+      this.simTimeSec = simTimeSec;
+    }
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (this.lastFrameTimestamp > 0) {
       const delta = now - this.lastFrameTimestamp;
@@ -433,6 +454,10 @@ export class SceneController {
 
   setCameraPreset(preset: CameraPreset): void {
     if (this.destroyed) return;
+    if (this.gmapsEnabled && preset !== 'plan') {
+      void this.setGoogleMapsJsEnabled(false);
+      this.onNotice?.('Switched to OpenFreeMap 3D for tilted 3D view (Google Maps is 2D plan-only).', 'info');
+    }
     if (preset !== 'orbit') {
       this.stopOrbit();
     }
@@ -725,26 +750,56 @@ export class SceneController {
     return out;
   }
 
-  private buildCrosswalkData(bundle: SumoVizBundle): CrosswalkDatum[] {
+  private buildCrosswalkStripes(bundle: SumoVizBundle): CrosswalkStripeDatum[] {
     const crosswalks = bundle.manifest.network?.crosswalks;
     if (!crosswalks || crosswalks.length === 0) return [];
-    const out: CrosswalkDatum[] = [];
+    const stripes: CrosswalkStripeDatum[] = [];
+    const stripeWidthM = 0.45;
+    const stripePitchM = 0.95;
+
     for (const cw of crosswalks) {
       const pts = cw.pts;
       if (pts.length < 4) continue;
-      const path: [number, number, number][] = [];
-      for (let i = 0; i + 1 < pts.length; i += 2) {
-        const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
-        path.push([lon, lat, 0.26]);
-      }
-      if (path.length >= 2) {
-        out.push({
-          path,
-          width: cw.width && Number.isFinite(cw.width) && cw.width > 0 ? cw.width : 2.8,
-        });
+      const halfBarLen = (cw.width && Number.isFinite(cw.width) && cw.width > 0 ? cw.width : 2.6) * 0.46;
+
+      for (let i = 0; i + 3 < pts.length; i += 2) {
+        const x0 = pts[i];
+        const y0 = pts[i + 1];
+        const x1 = pts[i + 2];
+        const y1 = pts[i + 3];
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const segLen = Math.hypot(dx, dy);
+        if (segLen < 1.2) continue;
+
+        const ux = dx / segLen;
+        const uy = dy / segLen;
+        const nx = -uy * halfBarLen;
+        const ny = ux * halfBarLen;
+        const halfSw = stripeWidthM * 0.5;
+
+        for (let d = 0.5; d <= segLen - 0.5; d += stripePitchM) {
+          const cx = x0 + ux * d;
+          const cy = y0 + uy * d;
+          const ax = ux * halfSw;
+          const ay = uy * halfSw;
+          const c0 = metersToLonLat(cx - ax - nx, cy - ay - ny, this.anchorLon, this.anchorLat);
+          const c1 = metersToLonLat(cx + ax - nx, cy + ay - ny, this.anchorLon, this.anchorLat);
+          const c2 = metersToLonLat(cx + ax + nx, cy + ay + ny, this.anchorLon, this.anchorLat);
+          const c3 = metersToLonLat(cx - ax + nx, cy - ay + ny, this.anchorLon, this.anchorLat);
+          stripes.push({
+            polygon: [
+              [c0[0], c0[1], 0.27],
+              [c1[0], c1[1], 0.27],
+              [c2[0], c2[1], 0.27],
+              [c3[0], c3[1], 0.27],
+            ],
+          });
+          if (stripes.length >= 6000) return stripes;
+        }
       }
     }
-    return out;
+    return stripes;
   }
 
   private buildSignalData(bundle: SumoVizBundle): SignalDatum[] {
@@ -755,6 +810,26 @@ export class SceneController {
       if (!Number.isFinite(sig.dx) || !Number.isFinite(sig.dy)) continue;
       const [lon, lat] = metersToLonLat(sig.dx, sig.dy, this.anchorLon, this.anchorLat);
       out.push({ pos: [lon, lat, 0.48] });
+    }
+    return out;
+  }
+
+  private buildStopLineData(bundle: SumoVizBundle): StopLineDatum[] {
+    const stopLines = bundle.manifest.network?.stopLines;
+    if (!stopLines || stopLines.length === 0) return [];
+    const out: StopLineDatum[] = [];
+    for (const sl of stopLines) {
+      const pts = sl.pts;
+      if (pts.length < 4) continue;
+      const p0 = metersToLonLat(pts[0], pts[1], this.anchorLon, this.anchorLat);
+      const p1 = metersToLonLat(pts[2], pts[3], this.anchorLon, this.anchorLat);
+      out.push({
+        path: [
+          [p0[0], p0[1], 0.29],
+          [p1[0], p1[1], 0.29],
+        ],
+        axis: sl.axis === 1 ? 1 : 0,
+      });
     }
     return out;
   }
@@ -862,9 +937,9 @@ export class SceneController {
           data: this.lanePaths,
           getPath: (d) => d.path,
           getColor: meta.roadCasingRgba,
-          getWidth: (d) => d.width + 1.2,
+          getWidth: (d) => d.width + 1.4,
           widthUnits: 'meters',
-          capRounded: false,
+          capRounded: true,
           jointRounded: true,
           pickable: false,
           updateTriggers: { getColor: [this.theme] },
@@ -874,9 +949,9 @@ export class SceneController {
           data: this.lanePaths,
           getPath: (d) => d.path,
           getColor: meta.roadRgba,
-          getWidth: (d) => d.width,
+          getWidth: (d) => d.width + 0.15,
           widthUnits: 'meters',
-          capRounded: false,
+          capRounded: true,
           jointRounded: true,
           pickable: false,
           updateTriggers: { getColor: [this.theme] },
@@ -884,32 +959,32 @@ export class SceneController {
       );
     }
 
-    if (this.crosswalkPaths.length > 0) {
+    if (this.crosswalkStripes.length > 0) {
       layers.push(
-        new PathLayer<CrosswalkDatum>({
-          id: 'sumo-crosswalks',
-          data: this.crosswalkPaths,
-          getPath: (d) => d.path,
-          getColor: meta.crosswalkRgba,
-          getWidth: (d) => d.width,
-          widthUnits: 'meters',
-          capRounded: false,
+        new PolygonLayer<CrosswalkStripeDatum>({
+          id: 'sumo-crosswalk-stripes',
+          data: this.crosswalkStripes,
+          getPolygon: (d) => d.polygon,
+          filled: true,
+          stroked: false,
+          getFillColor: meta.crosswalkRgba,
           pickable: false,
-          updateTriggers: { getColor: [this.theme] },
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: { getFillColor: [this.theme] },
         })
       );
     }
 
-    if (this.signalPoints.length > 0) {
+    if (this.signalPoints.length > 0 && this.stopLines.length === 0) {
       layers.push(
         new ScatterplotLayer<SignalDatum>({
           id: 'sumo-signals',
           data: this.signalPoints,
           getPosition: (d) => d.pos,
-          getRadius: 2.6,
+          getRadius: 2.2,
           radiusUnits: 'meters',
-          radiusMinPixels: 2.5,
-          radiusMaxPixels: 7,
+          radiusMinPixels: 2,
+          radiusMaxPixels: 6,
           getFillColor: meta.signalRgba,
           getLineColor: meta.crosswalkRgba,
           getLineWidth: 1.0,
@@ -929,6 +1004,35 @@ export class SceneController {
     if (this.destroyed) return;
     const meta = THEME_META[this.theme];
     const layers: Layer[] = [...this.staticLayers];
+
+    if (this.stopLines.length > 0) {
+      // 64s traffic-signal cycle: 28s Green -> 4s Amber -> 32s Red (N/S & E/W orthogonal phases)
+      const cycle = ((this.simTimeSec % 64) + 64) % 64;
+      const greenRgba: [number, number, number, number] = meta.isDark ? [129, 201, 149, 245] : [19, 115, 51, 245];
+      const amberRgba: [number, number, number, number] = meta.isDark ? [253, 214, 99, 245] : [227, 116, 0, 245];
+      const redRgba: [number, number, number, number] = meta.isDark ? [242, 139, 130, 245] : [165, 14, 14, 245];
+      const phaseColor = (axis: 0 | 1): [number, number, number, number] => {
+        const t = axis === 0 ? cycle : (cycle + 32) % 64;
+        if (t < 28) return greenRgba;
+        if (t < 32) return amberRgba;
+        return redRgba;
+      };
+      const phaseBucket = Math.floor(cycle);
+      layers.push(
+        new PathLayer<StopLineDatum>({
+          id: 'sumo-stop-lines',
+          data: this.stopLines,
+          getPath: (d) => d.path,
+          getColor: (d) => phaseColor(d.axis),
+          getWidth: 0.72,
+          widthUnits: 'meters',
+          widthMinPixels: 2.5,
+          capRounded: false,
+          pickable: false,
+          updateTriggers: { getColor: [phaseBucket, this.theme] },
+        })
+      );
+    }
 
     const positioned: PositionedVehicle[] = new Array(this.vehicles.length);
     for (let i = 0; i < this.vehicles.length; i++) {

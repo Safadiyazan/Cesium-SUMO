@@ -24,6 +24,13 @@ export interface NetworkSignal {
   dy: number;
 }
 
+export interface NetworkStopLine {
+  /** Two endpoints of the stop-line bar in local meters: [x0, y0, x1, y1] */
+  pts: number[];
+  /** Approach axis group: 0 = N/S, 1 = E/W (alternates signal phases) */
+  axis: 0 | 1;
+}
+
 export interface NetworkPark {
   pts: number[];
 }
@@ -86,6 +93,7 @@ export interface SumoVizManifest {
     lanes: NetworkLane[];
     crosswalks?: NetworkCrosswalk[];
     signals?: NetworkSignal[];
+    stopLines?: NetworkStopLine[];
     parks?: NetworkPark[];
   };
 }

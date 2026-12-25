@@ -239,6 +239,7 @@ class NetData:
     lanes: list[dict[str, object]]
     crosswalks: list[dict[str, object]]
     signals: list[dict[str, float]]
+    stop_lines: list[dict[str, object]]
 
 
 def _build_utm_wgs84_projector(
@@ -566,6 +567,35 @@ def parse_net_xml(net_path: Path) -> NetData:
         if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
             signals_out.append({"dx": round(res[0], 2), "dy": round(res[1], 2)})
 
+    # Derive perpendicular stop-line bars for lanes terminating at a signalized junction
+    stop_lines_out: list[dict[str, object]] = []
+    if signals_out:
+        for lane in lanes_out:
+            pts = lane.get("pts")
+            if not isinstance(pts, list) or len(pts) < 4:
+                continue
+            ex, ey = float(pts[-2]), float(pts[-1])
+            px, py = float(pts[-4]), float(pts[-3])
+            near_tls = any((ex - s["dx"]) ** 2 + (ey - s["dy"]) ** 2 <= 900.0 for s in signals_out)
+            if not near_tls:
+                continue
+            vx, vy = ex - px, ey - py
+            seg_len = math.hypot(vx, vy)
+            if seg_len < 0.5:
+                continue
+            ux, uy = vx / seg_len, vy / seg_len
+            # Pull stop line slightly back (0.8m) from junction edge and span lane width perpendicularly
+            w = float(lane.get("width") or 3.2) * 0.48
+            cx, cy = ex - ux * 0.8, ey - uy * 0.8
+            nx, ny = -uy * w, ux * w
+            axis = 0 if abs(uy) >= abs(ux) else 1
+            stop_lines_out.append({
+                "pts": [round(cx - nx, 2), round(cy - ny, 2), round(cx + nx, 2), round(cy + ny, 2)],
+                "axis": axis,
+            })
+            if len(stop_lines_out) >= 1200:
+                break
+
     return NetData(
         coord_mode=coord_mode,
         origin_lon=origin_lon,
@@ -579,6 +609,7 @@ def parse_net_xml(net_path: Path) -> NetData:
         lanes=lanes_out,
         crosswalks=crosswalks_out,
         signals=signals_out,
+        stop_lines=stop_lines_out,
     )
 
 
@@ -921,6 +952,8 @@ def convert_fcd_to_sumoviz(
             net_manifest["crosswalks"] = net_data.crosswalks
         if net_data is not None and net_data.signals:
             net_manifest["signals"] = net_data.signals
+        if net_data is not None and net_data.stop_lines:
+            net_manifest["stopLines"] = net_data.stop_lines
         if osm_path is not None and osm_path.is_file() and coord_mode == "wgs84":
             parks_out = extract_osm_parks(osm_path, origin_lon, origin_lat)
             if parks_out:
