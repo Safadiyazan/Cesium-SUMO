@@ -261,30 +261,18 @@ export class SceneController {
     const canvas = this.map.getCanvas();
     canvas.addEventListener('webglcontextlost', this.handleContextLostBound, false);
     canvas.addEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
-    void this.loadCustomGlbModels();
   }
 
-  private async loadCustomGlbModels(): Promise<void> {
-    const entries: [VehicleTypeCode, string][] = [
-      [0, './models/car.glb'],
-      [1, './models/bus.glb'],
-      [4, './models/pedestrian.glb'],
-      [5, './models/rail.glb'],
-    ];
-    let updated = false;
-    await Promise.all(
-      entries.map(async ([code, url]) => {
-        const mesh = await loadGlbMesh(url, VEHICLE_LENGTH_M[code], VEHICLE_WIDTH_M[code]);
-        if (mesh && !this.destroyed) {
-          this.activeMeshes[code] = mesh;
-          updated = true;
-        }
-      })
-    );
-    if (updated && !this.destroyed) {
+  /** Optional hook to swap in external GLB v2 models per agent class at runtime. */
+  async loadCustomGlbModel(code: VehicleTypeCode, url: string): Promise<boolean> {
+    const mesh = await loadGlbMesh(url, VEHICLE_LENGTH_M[code], VEHICLE_WIDTH_M[code]);
+    if (mesh && !this.destroyed) {
+      this.activeMeshes[code] = mesh;
       this.frameSeq++;
       this.pushLayers();
+      return true;
     }
+    return false;
   }
 
   setTheme(theme: ThemeId): void {
@@ -694,13 +682,34 @@ export class SceneController {
     return Math.max(13.0, Math.min(18.2, zoom));
   }
 
+  private smoothLanePts(pts: number[]): number[] {
+    const n = Math.floor(pts.length / 2);
+    if (n < 3) return pts;
+    // Endpoint-preserving Chaikin subdivision removes jagged OSM kinks while keeping exact intersection connectors
+    const out: number[] = [pts[0], pts[1]];
+    for (let i = 0; i < n - 1; i++) {
+      const x0 = pts[i * 2];
+      const y0 = pts[i * 2 + 1];
+      const x1 = pts[(i + 1) * 2];
+      const y1 = pts[(i + 1) * 2 + 1];
+      if (i > 0) {
+        out.push(0.75 * x0 + 0.25 * x1, 0.75 * y0 + 0.25 * y1);
+      }
+      if (i < n - 2) {
+        out.push(0.25 * x0 + 0.75 * x1, 0.25 * y0 + 0.75 * y1);
+      }
+    }
+    out.push(pts[(n - 1) * 2], pts[(n - 1) * 2 + 1]);
+    return out;
+  }
+
   private buildLanePathData(bundle: SumoVizBundle): LanePathDatum[] {
     const lanes = bundle.manifest.network?.lanes;
     if (!lanes || lanes.length === 0) return [];
     const out: LanePathDatum[] = [];
     for (const lane of lanes) {
-      const pts = lane.pts;
-      if (pts.length < 4) continue;
+      if (lane.pts.length < 4) continue;
+      const pts = this.smoothLanePts(lane.pts);
       const path: [number, number, number][] = [];
       for (let i = 0; i + 1 < pts.length; i += 2) {
         const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);

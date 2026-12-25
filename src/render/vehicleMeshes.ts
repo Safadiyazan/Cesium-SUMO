@@ -142,110 +142,239 @@ export const VEHICLE_WIDTH_M: Record<VehicleTypeCode, number> = {
 
 function buildCarMesh(): MeshGeometry {
   const b = createBuilder();
-  // Lower body: 5.0 × 1.8 × 0.72m, front bumper at y = 0, rear at y = -5.0
-  addPrism(b, { cx: 0, cy: -2.5, z0: 0, z1: 0.72, width: 1.8, length: 5.0 });
-  // Recessed cabin: 2.45 × 1.52 × 0.70m shifted slightly rear of midpoint
+  // Tapered lower skirt: z ∈ [0, 0.28], slightly inset for crisp floating shadow look
   addPrism(b, {
     cx: 0,
-    cy: -2.75,
-    z0: 0.72,
-    z1: 1.42,
-    width: 1.52,
-    length: 2.45,
-    topWidth: 1.34,
-    topLength: 1.9,
-    topOffsetY: -0.08,
+    cy: -2.5,
+    z0: 0,
+    z1: 0.28,
+    width: 1.66,
+    length: 4.82,
+    topWidth: 1.8,
+    topLength: 5.0,
   });
-  return finalizeMesh(b); // 24 tris
+  // Main sculpted body beltline: z ∈ [0.28, 0.78], subtle chamfered hood & trunk
+  addPrism(b, {
+    cx: 0,
+    cy: -2.5,
+    z0: 0.28,
+    z1: 0.78,
+    width: 1.8,
+    length: 5.0,
+    topWidth: 1.68,
+    topLength: 4.66,
+    topOffsetY: -0.05,
+  });
+  // Sleek greenhouse cabin with sloped windshield & fastback rear: z ∈ [0.78, 1.44]
+  addPrism(b, {
+    cx: 0,
+    cy: -2.72,
+    z0: 0.78,
+    z1: 1.44,
+    width: 1.54,
+    length: 2.55,
+    topWidth: 1.24,
+    topLength: 1.65,
+    topOffsetY: -0.14,
+  });
+  return finalizeMesh(b); // 36 tris
 }
 
 function buildBusMesh(): MeshGeometry {
   const b = createBuilder();
-  // Transit bus body: 12.0 × 2.5 × 3.0m, front bumper at y = 0, rear at y = -12.0
-  addPrism(b, { cx: 0, cy: -6.0, z0: 0, z1: 3.0, width: 2.5, length: 12.0 });
-  // Roof HVAC pod: 5.4 × 1.55 × 0.3m centered around y = -6.35
-  addPrism(b, { cx: 0, cy: -6.35, z0: 3.0, z1: 3.3, width: 1.55, length: 5.4 });
-  return finalizeMesh(b); // 24 tris
+  // Lower chassis skirt: z ∈ [0, 0.35]
+  addPrism(b, {
+    cx: 0,
+    cy: -6.0,
+    z0: 0,
+    z1: 0.35,
+    width: 2.34,
+    length: 11.82,
+    topWidth: 2.5,
+    topLength: 12.0,
+  });
+  // Main transit body: z ∈ [0.35, 2.75], gently tapered front windshield
+  addPrism(b, {
+    cx: 0,
+    cy: -6.0,
+    z0: 0.35,
+    z1: 2.75,
+    width: 2.5,
+    length: 12.0,
+    topWidth: 2.42,
+    topLength: 11.78,
+    topOffsetY: -0.06,
+  });
+  // Chamfered roof crown: z ∈ [2.75, 3.05]
+  addPrism(b, {
+    cx: 0,
+    cy: -6.06,
+    z0: 2.75,
+    z1: 3.05,
+    width: 2.42,
+    length: 11.78,
+    topWidth: 2.08,
+    topLength: 11.2,
+  });
+  // Minimalist roof HVAC pod: z ∈ [3.05, 3.32]
+  addPrism(b, {
+    cx: 0,
+    cy: -6.35,
+    z0: 3.05,
+    z1: 3.32,
+    width: 1.42,
+    length: 4.8,
+    topWidth: 1.24,
+    topLength: 4.3,
+  });
+  return finalizeMesh(b); // 48 tris
 }
 
 function buildTruckMesh(): MeshGeometry {
   const b = createBuilder();
-  // Front cab: 2.1 × 2.3 × 2.55m, front bumper at y = 0, rear of cab at y = -2.1
+  // Aerodynamic front cab: z ∈ [0, 2.55], front bumper at y = 0
   addPrism(b, {
     cx: 0,
     cy: -1.05,
     z0: 0,
+    z1: 1.15,
+    width: 2.26,
+    length: 2.1,
+    topWidth: 2.3,
+    topLength: 2.1,
+  });
+  addPrism(b, {
+    cx: 0,
+    cy: -1.05,
+    z0: 1.15,
     z1: 2.55,
     width: 2.3,
     length: 2.1,
-    topWidth: 2.16,
-    topLength: 1.85,
-    topOffsetY: -0.08,
+    topWidth: 2.04,
+    topLength: 1.72,
+    topOffsetY: -0.12,
   });
-  // Rear cargo box: 4.8 × 2.4 × 3.1m, y ∈ [-7.1, -2.3] (0.2m cab/box gap)
-  addPrism(b, { cx: 0, cy: -4.7, z0: 0, z1: 3.1, width: 2.4, length: 4.8 });
-  return finalizeMesh(b); // 24 tris
+  // Clean chamfered cargo box: y ∈ [-7.1, -2.3]
+  addPrism(b, {
+    cx: 0,
+    cy: -4.7,
+    z0: 0,
+    z1: 2.85,
+    width: 2.4,
+    length: 4.8,
+    topWidth: 2.38,
+    topLength: 4.78,
+  });
+  addPrism(b, {
+    cx: 0,
+    cy: -4.7,
+    z0: 2.85,
+    z1: 3.12,
+    width: 2.38,
+    length: 4.78,
+    topWidth: 2.16,
+    topLength: 4.56,
+  });
+  return finalizeMesh(b); // 48 tris
 }
 
 function buildBikeMesh(): MeshGeometry {
   const b = createBuilder();
-  // Slim frame: 1.6 × 0.38 × 0.72m, front wheel at y = 0, rear at y = -1.6
-  addPrism(b, { cx: 0, cy: -0.8, z0: 0, z1: 0.72, width: 0.38, length: 1.6 });
+  // Slim frame: 1.6 × 0.34 × 0.72m, front wheel at y = 0, rear at y = -1.6
+  addPrism(b, { cx: 0, cy: -0.8, z0: 0, z1: 0.72, width: 0.34, length: 1.6, topWidth: 0.28, topLength: 1.48 });
   // Rider torso: 0.65m wide shoulders matching SUMO bicycle width
   addPrism(b, {
     cx: 0,
     cy: -0.85,
     z0: 0.72,
-    z1: 1.22,
+    z1: 1.24,
     width: 0.65,
-    length: 0.5,
-    topWidth: 0.52,
-    topLength: 0.38,
-    topOffsetY: 0.04,
+    length: 0.48,
+    topWidth: 0.5,
+    topLength: 0.36,
+    topOffsetY: 0.05,
   });
-  // Rider helmet crown up to z = 1.45m
-  addPrism(b, { cx: 0, cy: -0.8, z0: 1.22, z1: 1.45, width: 0.26, length: 0.28 });
+  // Rider helmet crown up to z = 1.48m
+  addPrism(b, { cx: 0, cy: -0.78, z0: 1.24, z1: 1.48, width: 0.24, length: 0.26, topWidth: 0.18, topLength: 0.2 });
   return finalizeMesh(b); // 36 tris
 }
 
 function buildPedestrianMesh(): MeshGeometry {
   const b = createBuilder();
-  // Legs / lower stride: 0.6 × 0.38 × 0.85m, front at y = 0, rear at y = -0.6
-  addPrism(b, { cx: 0, cy: -0.3, z0: 0, z1: 0.85, width: 0.38, length: 0.6 });
-  // Torso: 0.55m shoulder width
+  // Clean minimalist figure: lower stride y ∈ [-0.6, 0], z ∈ [0, 0.88]
   addPrism(b, {
     cx: 0,
     cy: -0.3,
-    z0: 0.85,
-    z1: 1.42,
-    width: 0.55,
-    length: 0.34,
-    topWidth: 0.48,
-    topLength: 0.28,
+    z0: 0,
+    z1: 0.88,
+    width: 0.36,
+    length: 0.6,
+    topWidth: 0.44,
+    topLength: 0.36,
   });
-  // Head: up to z = 1.72m
-  addPrism(b, { cx: 0, cy: -0.28, z0: 1.42, z1: 1.72, width: 0.24, length: 0.24 });
+  // Tapered torso: 0.55m shoulder width, z ∈ [0.88, 1.44]
+  addPrism(b, {
+    cx: 0,
+    cy: -0.3,
+    z0: 0.88,
+    z1: 1.44,
+    width: 0.55,
+    length: 0.32,
+    topWidth: 0.46,
+    topLength: 0.26,
+  });
+  // Head crown: z ∈ [1.44, 1.72]
+  addPrism(b, {
+    cx: 0,
+    cy: -0.29,
+    z0: 1.44,
+    z1: 1.72,
+    width: 0.24,
+    length: 0.24,
+    topWidth: 0.18,
+    topLength: 0.18,
+  });
   return finalizeMesh(b); // 36 tris
 }
 
 function buildRailMesh(): MeshGeometry {
   const b = createBuilder();
-  // Sleek Zurich-style tram / rail car: 18.0 × 2.65 × 3.2m, front bumper at y = 0
+  // Sleek articulated tram / metro car: 18.0 × 2.65 × 3.2m, front bumper at y = 0
   addPrism(b, {
     cx: 0,
     cy: -9.0,
     z0: 0,
-    z1: 3.1,
+    z1: 0.38,
+    width: 2.48,
+    length: 17.8,
+    topWidth: 2.65,
+    topLength: 18.0,
+  });
+  addPrism(b, {
+    cx: 0,
+    cy: -9.0,
+    z0: 0.38,
+    z1: 2.9,
     width: 2.65,
     length: 18.0,
-    topWidth: 2.48,
-    topLength: 17.2,
+    topWidth: 2.5,
+    topLength: 17.3,
   });
-  // Roof equipment pods & pantograph base up to z = 3.65m
-  addPrism(b, { cx: 0, cy: -5.0, z0: 3.1, z1: 3.45, width: 1.5, length: 3.4 });
-  addPrism(b, { cx: 0, cy: -12.5, z0: 3.1, z1: 3.45, width: 1.5, length: 3.4 });
-  addPrism(b, { cx: 0, cy: -8.8, z0: 3.1, z1: 3.68, width: 0.9, length: 1.2 });
-  return finalizeMesh(b); // 48 tris
+  addPrism(b, {
+    cx: 0,
+    cy: -9.0,
+    z0: 2.9,
+    z1: 3.22,
+    width: 2.5,
+    length: 17.3,
+    topWidth: 2.1,
+    topLength: 16.5,
+  });
+  // Minimalist roof equipment pods & pantograph mount
+  addPrism(b, { cx: 0, cy: -5.2, z0: 3.22, z1: 3.52, width: 1.4, length: 3.2, topWidth: 1.2, topLength: 2.8 });
+  addPrism(b, { cx: 0, cy: -12.8, z0: 3.22, z1: 3.52, width: 1.4, length: 3.2, topWidth: 1.2, topLength: 2.8 });
+  addPrism(b, { cx: 0, cy: -9.0, z0: 3.22, z1: 3.72, width: 0.85, length: 1.1, topWidth: 0.55, topLength: 0.7 });
+  return finalizeMesh(b); // 72 tris
 }
 
 function buildShadowQuad(length: number, width: number): MeshGeometry {
