@@ -21,7 +21,6 @@ import {
 } from './export/exporter';
 import {
   clearByoKey,
-  createGoogleTileSession,
   geocodePlaceWithGoogle,
   getEmbeddedGoogleDemoKey,
   loadBasemapConfig,
@@ -694,24 +693,20 @@ class SumoLensApp {
       }
       return;
     }
-    const mapType = this.theme === 'slate' ? 'satellite' : 'roadmap';
-    void createGoogleTileSession(key, mapType)
-      .then((session) => {
-        this.scene.setBasemapConfig({ ...cfg, apiKey: key, googleSessionToken: session });
-        if (notify) {
-          this.shell.showNotice(`Connected Google Maps (${mapType}).`);
+    void this.scene
+      .setGoogleMapsJsEnabled(true, key)
+      .then((ok) => {
+        this.shell.setGoogleMapsActive(ok);
+        if (ok && notify) {
+          this.shell.showNotice('Connected Google Maps JS underlay.');
         }
       })
       .catch((err) => {
+        this.shell.setGoogleMapsActive(false);
         this.scene.setBasemapConfig({ provider: 'osm-free' });
         if (notify) {
           this.shell.showNotice(
-            sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Map Tiles failed — using OpenFreeMap 3D.')
-          );
-        } else {
-          console.warn(
-            '[sumo-lens] Google Map Tiles default fallback to OpenFreeMap 3D:',
-            sanitizeErrorMessage(err instanceof Error ? err.message : String(err))
+            sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Maps failed — using OpenFreeMap 3D.')
           );
         }
       });

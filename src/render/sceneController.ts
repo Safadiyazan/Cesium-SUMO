@@ -98,7 +98,18 @@ interface ParkDatum {
 
 interface GoogleMapsGlobal {
   maps?: {
-    Map: new (
+    importLibrary?: (name: string) => Promise<{
+      Map: new (
+        el: HTMLElement,
+        opts: Record<string, unknown>
+      ) => {
+        setCenter: (c: { lat: number; lng: number }) => void;
+        setZoom: (z: number) => void;
+        setHeading?: (h: number) => void;
+        setMapTypeId: (id: string) => void;
+      };
+    }>;
+    Map?: new (
       el: HTMLElement,
       opts: Record<string, unknown>
     ) => {
@@ -113,11 +124,12 @@ interface GoogleMapsGlobal {
 let gmapsScriptPromise: Promise<void> | null = null;
 
 function loadGoogleMapsJsScript(apiKey: string): Promise<void> {
-  if ((window as unknown as GoogleMapsGlobal).maps?.Map) return Promise.resolve();
+  const gm = (window as unknown as { google?: GoogleMapsGlobal }).google?.maps;
+  if (gm?.Map || gm?.importLibrary) return Promise.resolve();
   if (gmapsScriptPromise) return gmapsScriptPromise;
   gmapsScriptPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey.trim())}&v=weekly`;
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey.trim())}&v=weekly&loading=async`;
     script.async = true;
     script.defer = true;
     script.onload = () => resolve();
@@ -341,10 +353,13 @@ export class SceneController {
     this.containerEl.style.zIndex = '1';
     this.containerEl.style.background = 'transparent';
     this.gmapsDiv.style.display = 'block';
-    const gm = (window as unknown as GoogleMapsGlobal).maps;
-    if (!this.gmapsMap && gm?.Map) {
+    const gm = (window as unknown as { google?: GoogleMapsGlobal }).google?.maps;
+    const MapCtor = gm?.importLibrary
+      ? (await gm.importLibrary('maps')).Map
+      : gm?.Map;
+    if (!this.gmapsMap && MapCtor) {
       const c = this.map.getCenter();
-      this.gmapsMap = new gm.Map(this.gmapsDiv, {
+      this.gmapsMap = new MapCtor(this.gmapsDiv, {
         center: { lat: c.lat, lng: c.lng },
         zoom: this.map.getZoom() + 1,
         isFractionalZoomEnabled: true,
