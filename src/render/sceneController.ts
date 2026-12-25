@@ -73,11 +73,59 @@ const TILE_ERROR_THRESHOLD = 6;
 const TILE_ERROR_WINDOW_MS = 8000;
 const FRAME_WINDOW_SIZE = 60;
 const ORBIT_DEG_PER_SEC = 7.5;
-const VEHICLE_TYPE_CODES: readonly VehicleTypeCode[] = [0, 1, 2, 3];
+const VEHICLE_TYPE_CODES: readonly VehicleTypeCode[] = [0, 1, 2, 3, 4, 5];
+
+interface CrosswalkDatum {
+  path: [number, number, number][];
+  width: number;
+}
+
+interface SignalDatum {
+  pos: [number, number, number];
+}
+
+interface ParkDatum {
+  polygon: [number, number, number][];
+}
+
+interface GoogleMapsGlobal {
+  maps?: {
+    Map: new (
+      el: HTMLElement,
+      opts: Record<string, unknown>
+    ) => {
+      setCenter: (c: { lat: number; lng: number }) => void;
+      setZoom: (z: number) => void;
+      setHeading?: (h: number) => void;
+      setMapTypeId: (id: string) => void;
+    };
+  };
+}
+
+let gmapsScriptPromise: Promise<void> | null = null;
+
+function loadGoogleMapsJsScript(apiKey: string): Promise<void> {
+  if ((window as unknown as GoogleMapsGlobal).maps?.Map) return Promise.resolve();
+  if (gmapsScriptPromise) return gmapsScriptPromise;
+  gmapsScriptPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey.trim())}&v=weekly`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gmapsScriptPromise = null;
+      reject(new Error('Failed to load Google Maps JavaScript API.'));
+    };
+    document.head.appendChild(script);
+  });
+  return gmapsScriptPromise;
+}
 
 export class SceneController {
   private readonly map: maplibregl.Map;
   private readonly overlay: MapboxOverlay;
+  private readonly containerEl: HTMLElement;
   private readonly onNotice?: (message: string, level: NoticeLevel) => void;
   private readonly onContextLost?: (lost: boolean) => void;
   private readonly onCameraChange?: (state: {
@@ -102,8 +150,20 @@ export class SceneController {
   private frameSeq = 0;
 
   private lanePaths: LanePathDatum[] = [];
+  private crosswalkPaths: CrosswalkDatum[] = [];
+  private signalPoints: SignalDatum[] = [];
+  private parkPolygons: ParkDatum[] = [];
   private gridLines: GridLineDatum[] = [];
   private staticLayers: Layer[] = [];
+
+  private gmapsDiv: HTMLDivElement | null = null;
+  private gmapsMap: {
+    setCenter: (c: { lat: number; lng: number }) => void;
+    setZoom: (z: number) => void;
+    setHeading?: (h: number) => void;
+    setMapTypeId: (id: string) => void;
+  } | null = null;
+  private gmapsEnabled = false;
 
   private readonly frameDeltasMs: number[] = [];
   private lastFrameTimestamp = 0;
@@ -121,6 +181,7 @@ export class SceneController {
   private readonly handleContextRestoredBound: () => void;
 
   constructor(options: SceneControllerOptions) {
+    this.containerEl = options.container;
     this.theme = options.theme ?? 'paper';
     this.colorMode = options.colorMode ?? 'speed';
     this.basemapConfig = options.basemapConfig ?? { provider: 'osm-free' };
@@ -190,7 +251,11 @@ export class SceneController {
       this.tileErrorTimes = [];
     }
     if (changed) {
-      this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
+      if (this.gmapsEnabled && this.gmapsMap) {
+        this.gmapsMap.setMapTypeId(this.theme === 'slate' ? 'satellite' : 'roadmap');
+      } else {
+        this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
+      }
     }
     this.rebuildStaticLayers();
     this.pushLayers();
@@ -214,6 +279,66 @@ export class SceneController {
     this.pushLayers();
   }
 
+  async setGoogleMapsJsEnabled(enabled: boolean, apiKey?: string): Promise<boolean> {
+    if (this.destroyed) return false;
+    if (!enabled) {
+      this.gmapsEnabled = false;
+      if (this.gmapsDiv) this.gmapsDiv.style.display = 'none';
+      this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
+      this.rebuildStaticLayers();
+      this.pushLayers();
+      return false;
+    }
+    const key = apiKey?.trim();
+    if (!key) {
+      this.onNotice?.('Add a Google Maps API key (or VITE_GOOGLE_MAPS_DEMO_KEY) to toggle Google Maps.', 'warning');
+      return false;
+    }
+    await loadGoogleMapsJsScript(key);
+    if (!this.gmapsDiv) {
+      this.gmapsDiv = document.createElement('div');
+      this.gmapsDiv.style.position = 'absolute';
+      this.gmapsDiv.style.inset = '0';
+      this.gmapsDiv.style.zIndex = '0';
+      this.gmapsDiv.style.pointerEvents = 'none';
+      this.containerEl.parentElement?.insertBefore(this.gmapsDiv, this.containerEl);
+      this.containerEl.style.background = 'transparent';
+    }
+    this.gmapsDiv.style.display = 'block';
+    const gm = (window as unknown as GoogleMapsGlobal).maps;
+    if (!this.gmapsMap && gm?.Map) {
+      const c = this.map.getCenter();
+      this.gmapsMap = new gm.Map(this.gmapsDiv, {
+        center: { lat: c.lat, lng: c.lng },
+        zoom: Math.round(this.map.getZoom() + 1),
+        mapTypeId: this.theme === 'slate' ? 'satellite' : 'roadmap',
+        disableDefaultUI: true,
+        gestureHandling: 'none',
+        keyboardShortcuts: false,
+      });
+    } else if (this.gmapsMap) {
+      this.gmapsMap.setMapTypeId(this.theme === 'slate' ? 'satellite' : 'roadmap');
+    }
+    this.gmapsEnabled = true;
+    // Switch MapLibre to a transparent base so deck.gl 3D vehicles & Figma roads float directly over Google Maps
+    this.map.setStyle({ version: 8, name: 'Transparent Overlay', sources: {}, layers: [] });
+    this.map.setPitch(0);
+    this.map.setBearing(0);
+    this.syncGoogleMapsCamera();
+    this.rebuildStaticLayers();
+    this.pushLayers();
+    return true;
+  }
+
+  private syncGoogleMapsCamera(): void {
+    if (!this.gmapsEnabled || !this.gmapsMap) return;
+    const c = this.map.getCenter();
+    this.gmapsMap.setCenter({ lat: c.lat, lng: c.lng });
+    // Google Maps JS API zoom level is +1 relative to MapLibre 512px tile zoom
+    this.gmapsMap.setZoom(this.map.getZoom() + 1);
+    this.gmapsMap.setHeading?.(this.map.getBearing());
+  }
+
   loadBundle(bundle: SumoVizBundle, fitCamera = true): void {
     if (this.destroyed) return;
     this.coordMode = bundle.manifest.coordMode;
@@ -232,6 +357,9 @@ export class SceneController {
 
     this.boundsMeters = this.computeMeterBounds(bundle);
     this.lanePaths = this.buildLanePathData(bundle);
+    this.crosswalkPaths = this.buildCrosswalkData(bundle);
+    this.signalPoints = this.buildSignalData(bundle);
+    this.parkPolygons = this.buildParkData(bundle);
     this.gridLines = this.buildGridLineData(this.boundsMeters);
     this.vehicles = [];
     this.frameSeq++;
@@ -415,6 +543,7 @@ export class SceneController {
     if (lodChanged) {
       this.pushLayers();
     }
+    this.syncGoogleMapsCamera();
     this.onCameraChange?.({
       zoom,
       pitch: this.map.getPitch(),
@@ -535,6 +664,59 @@ export class SceneController {
     return out;
   }
 
+  private buildCrosswalkData(bundle: SumoVizBundle): CrosswalkDatum[] {
+    const crosswalks = bundle.manifest.network?.crosswalks;
+    if (!crosswalks || crosswalks.length === 0) return [];
+    const out: CrosswalkDatum[] = [];
+    for (const cw of crosswalks) {
+      const pts = cw.pts;
+      if (pts.length < 4) continue;
+      const path: [number, number, number][] = [];
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
+        path.push([lon, lat, 0.26]);
+      }
+      if (path.length >= 2) {
+        out.push({
+          path,
+          width: cw.width && Number.isFinite(cw.width) && cw.width > 0 ? cw.width : 2.8,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildSignalData(bundle: SumoVizBundle): SignalDatum[] {
+    const signals = bundle.manifest.network?.signals;
+    if (!signals || signals.length === 0) return [];
+    const out: SignalDatum[] = [];
+    for (const sig of signals) {
+      if (!Number.isFinite(sig.dx) || !Number.isFinite(sig.dy)) continue;
+      const [lon, lat] = metersToLonLat(sig.dx, sig.dy, this.anchorLon, this.anchorLat);
+      out.push({ pos: [lon, lat, 0.48] });
+    }
+    return out;
+  }
+
+  private buildParkData(bundle: SumoVizBundle): ParkDatum[] {
+    const parks = bundle.manifest.network?.parks;
+    if (!parks || parks.length === 0) return [];
+    const out: ParkDatum[] = [];
+    for (const park of parks) {
+      const pts = park.pts;
+      if (pts.length < 6) continue;
+      const polygon: [number, number, number][] = [];
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        const [lon, lat] = metersToLonLat(pts[i], pts[i + 1], this.anchorLon, this.anchorLat);
+        polygon.push([lon, lat, 0.05]);
+      }
+      if (polygon.length >= 3) {
+        out.push({ polygon });
+      }
+    }
+    return out;
+  }
+
   private buildGridLineData(bounds: MeterBounds): GridLineDatum[] {
     const minorStep = 25;
     const majorStep = 100;
@@ -596,6 +778,22 @@ export class SceneController {
       );
     }
 
+    if (this.parkPolygons.length > 0) {
+      layers.push(
+        new PolygonLayer<ParkDatum>({
+          id: 'sumo-parks',
+          data: this.parkPolygons,
+          getPolygon: (d) => d.polygon,
+          filled: true,
+          stroked: false,
+          getFillColor: meta.parkFillRgba,
+          pickable: false,
+          parameters: { depthWriteEnabled: false },
+          updateTriggers: { getFillColor: [this.theme] },
+        })
+      );
+    }
+
     if (this.lanePaths.length > 0) {
       layers.push(
         new PathLayer<LanePathDatum>({
@@ -603,7 +801,7 @@ export class SceneController {
           data: this.lanePaths,
           getPath: (d) => d.path,
           getColor: meta.roadCasingRgba,
-          getWidth: (d) => d.width + 0.5,
+          getWidth: (d) => d.width + 1.0,
           widthUnits: 'meters',
           capRounded: true,
           jointRounded: true,
@@ -627,11 +825,49 @@ export class SceneController {
           data: this.lanePaths,
           getPath: (d) => d.path,
           getColor: meta.laneDividerRgba,
-          getWidth: 0.14,
+          getWidth: 0.16,
           widthUnits: 'meters',
-          widthMinPixels: 0.5,
+          widthMinPixels: 0.6,
           pickable: false,
           updateTriggers: { getColor: [this.theme] },
+        })
+      );
+    }
+
+    if (this.crosswalkPaths.length > 0) {
+      layers.push(
+        new PathLayer<CrosswalkDatum>({
+          id: 'sumo-crosswalks',
+          data: this.crosswalkPaths,
+          getPath: (d) => d.path,
+          getColor: meta.crosswalkRgba,
+          getWidth: (d) => d.width,
+          widthUnits: 'meters',
+          capRounded: false,
+          pickable: false,
+          updateTriggers: { getColor: [this.theme] },
+        })
+      );
+    }
+
+    if (this.signalPoints.length > 0) {
+      layers.push(
+        new ScatterplotLayer<SignalDatum>({
+          id: 'sumo-signals',
+          data: this.signalPoints,
+          getPosition: (d) => d.pos,
+          getRadius: 2.6,
+          radiusUnits: 'meters',
+          radiusMinPixels: 2.5,
+          radiusMaxPixels: 7,
+          getFillColor: meta.signalRgba,
+          getLineColor: meta.crosswalkRgba,
+          getLineWidth: 1.0,
+          lineWidthUnits: 'pixels',
+          stroked: true,
+          filled: true,
+          pickable: false,
+          updateTriggers: { getFillColor: [this.theme], getLineColor: [this.theme] },
         })
       );
     }
@@ -669,9 +905,11 @@ export class SceneController {
         1: [],
         2: [],
         3: [],
+        4: [],
+        5: [],
       };
       for (const p of positioned) {
-        buckets[p.vType].push(p);
+        if (buckets[p.vType]) buckets[p.vType].push(p);
       }
 
       const meshMaterial = {

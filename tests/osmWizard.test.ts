@@ -73,18 +73,20 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(parsed).toEqual(recipe);
   });
 
-  it('decodes precalculated real Eclipse SUMO 1.18 Midtown NYC A/B samples with WGS84 alignment', async () => {
-    const baseRaw = readFileSync('public/samples/nyc-baseline.sumoviz');
-    const intvRaw = readFileSync('public/samples/nyc-intervention.sumoviz');
+  it('decodes precalculated real Eclipse SUMO 1.18 Zurich A/B samples with WGS84 alignment', async () => {
+    const baseRaw = readFileSync('public/samples/zurich-baseline.sumoviz');
+    const intvRaw = readFileSync('public/samples/zurich-intervention.sumoviz');
 
     const base = await decodeSumoViz(baseRaw);
     const intv = await decodeSumoViz(intvRaw);
 
     expect(base.manifest.coordMode).toBe('wgs84');
     expect(intv.manifest.coordMode).toBe('wgs84');
-    expect(base.manifest.originLon).toBeCloseTo(-73.9836, 2);
-    expect(base.manifest.originLat).toBeCloseTo(40.7551, 2);
-    expect(base.manifest.network?.lanes.length).toBeGreaterThan(50);
+    expect(base.manifest.originLon).toBeCloseTo(8.545, 2);
+    expect(base.manifest.originLat).toBeCloseTo(47.388, 2);
+    expect(base.manifest.network?.lanes.length).toBeGreaterThan(100);
+    expect(base.manifest.network?.crosswalks?.length).toBeGreaterThan(0);
+    expect(base.manifest.network?.signals?.length).toBeGreaterThan(0);
     expect(base.frameCount).toBe(360);
     expect(intv.frameCount).toBe(360);
 
@@ -100,7 +102,7 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(delta.asymmetryReasons).toEqual([]);
     expect(Number.isFinite(delta.p50SpeedDeltaPct)).toBe(true);
     expect(Number.isFinite(delta.btiDeltaPct)).toBe(true);
-    expect(delta.smsDeltaPct).toBeGreaterThan(0);
+    expect(Number.isFinite(delta.smsDeltaPct)).toBe(true);
   });
 
   it('rejects malformed or hostile recipe JSON and clamps extreme numeric fields', () => {

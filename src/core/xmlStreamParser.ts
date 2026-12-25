@@ -13,7 +13,9 @@ const INITIAL_CAPACITY = 4096;
 
 export function classifyVehicleType(vTypeAttr: string | null, idAttr: string): VehicleTypeCode {
   const src = (vTypeAttr && vTypeAttr.trim().length > 0 ? vTypeAttr : idAttr).toLowerCase();
-  if (/(^|[^a-z])(bus|coach|tram|transit|shuttle)/.test(src)) return 1;
+  if (/(^|[^a-z])(rail|train|tram|subway|metro|lightrail|s-bahn|u-bahn)/.test(src)) return 5;
+  if (/(^|[^a-z])(ped|pedestrian|person|walker|foot)/.test(src)) return 4;
+  if (/(^|[^a-z])(bus|coach|transit|shuttle)/.test(src)) return 1;
   if (/(^|[^a-z])(truck|trailer|hgv|delivery|lorry|freight|cargo|semi)/.test(src)) return 2;
   if (/(^|[^a-z])(bike|bicycle|cycle|moped|motor|scooter|ebike)/.test(src)) return 3;
   return 0;

@@ -8,7 +8,7 @@ export interface OsmBbox {
 }
 
 export type DemandPreset = 'light' | 'medium' | 'heavy';
-export type WizardVehicleClass = 'car' | 'bus' | 'truck' | 'bike';
+export type WizardVehicleClass = 'car' | 'bus' | 'truck' | 'bike' | 'pedestrian' | 'rail';
 
 export interface OsmWizardRecipe {
   schemaVersion: 1;
@@ -32,6 +32,7 @@ export interface CityPreset {
 }
 
 export const CITY_PRESETS: readonly CityPreset[] = [
+  { id: 'zurich', label: 'Zurich, Switzerland (HB / Bahnhofstrasse)', lon: 8.54, lat: 47.3758, zoom: 16.0, defaultSizeM: 750 },
   { id: 'nyc', label: 'Midtown NYC (6th Ave & 42nd St)', lon: -73.9833, lat: 40.7548, zoom: 16.0, defaultSizeM: 650 },
   { id: 'tlv', label: 'Tel Aviv (Azrieli / Ayalon)', lon: 34.7918, lat: 32.0744, zoom: 15.8, defaultSizeM: 750 },
   { id: 'bcn', label: 'Barcelona (Eixample Grid)', lon: 2.1686, lat: 41.3917, zoom: 15.9, defaultSizeM: 700 },
@@ -43,7 +44,7 @@ const R_EARTH = 6378137;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const VALID_DEMANDS: ReadonlySet<DemandPreset> = new Set(['light', 'medium', 'heavy']);
-const VALID_VEHICLES: ReadonlySet<WizardVehicleClass> = new Set(['car', 'bus', 'truck', 'bike']);
+const VALID_VEHICLES: ReadonlySet<WizardVehicleClass> = new Set(['car', 'bus', 'truck', 'bike', 'pedestrian', 'rail']);
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));

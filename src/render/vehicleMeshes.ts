@@ -127,6 +127,8 @@ export const VEHICLE_LENGTH_M: Record<VehicleTypeCode, number> = {
   1: 12.0, // bus
   2: 7.1,  // truck
   3: 1.6,  // bicycle
+  4: 0.6,  // pedestrian
+  5: 18.0, // rail / tram / metro
 };
 
 export const VEHICLE_WIDTH_M: Record<VehicleTypeCode, number> = {
@@ -134,6 +136,8 @@ export const VEHICLE_WIDTH_M: Record<VehicleTypeCode, number> = {
   1: 2.5,
   2: 2.4,
   3: 0.65,
+  4: 0.55,
+  5: 2.65,
 };
 
 function buildCarMesh(): MeshGeometry {
@@ -204,6 +208,46 @@ function buildBikeMesh(): MeshGeometry {
   return finalizeMesh(b); // 36 tris
 }
 
+function buildPedestrianMesh(): MeshGeometry {
+  const b = createBuilder();
+  // Legs / lower stride: 0.6 × 0.38 × 0.85m, front at y = 0, rear at y = -0.6
+  addPrism(b, { cx: 0, cy: -0.3, z0: 0, z1: 0.85, width: 0.38, length: 0.6 });
+  // Torso: 0.55m shoulder width
+  addPrism(b, {
+    cx: 0,
+    cy: -0.3,
+    z0: 0.85,
+    z1: 1.42,
+    width: 0.55,
+    length: 0.34,
+    topWidth: 0.48,
+    topLength: 0.28,
+  });
+  // Head: up to z = 1.72m
+  addPrism(b, { cx: 0, cy: -0.28, z0: 1.42, z1: 1.72, width: 0.24, length: 0.24 });
+  return finalizeMesh(b); // 36 tris
+}
+
+function buildRailMesh(): MeshGeometry {
+  const b = createBuilder();
+  // Sleek Zurich-style tram / rail car: 18.0 × 2.65 × 3.2m, front bumper at y = 0
+  addPrism(b, {
+    cx: 0,
+    cy: -9.0,
+    z0: 0,
+    z1: 3.1,
+    width: 2.65,
+    length: 18.0,
+    topWidth: 2.48,
+    topLength: 17.2,
+  });
+  // Roof equipment pods & pantograph base up to z = 3.65m
+  addPrism(b, { cx: 0, cy: -5.0, z0: 3.1, z1: 3.45, width: 1.5, length: 3.4 });
+  addPrism(b, { cx: 0, cy: -12.5, z0: 3.1, z1: 3.45, width: 1.5, length: 3.4 });
+  addPrism(b, { cx: 0, cy: -8.8, z0: 3.1, z1: 3.68, width: 0.9, length: 1.2 });
+  return finalizeMesh(b); // 48 tris
+}
+
 function buildShadowQuad(length: number, width: number): MeshGeometry {
   const b = createBuilder();
   const hw = width * 0.55;
@@ -224,6 +268,8 @@ export const VEHICLE_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
   1: buildBusMesh(),
   2: buildTruckMesh(),
   3: buildBikeMesh(),
+  4: buildPedestrianMesh(),
+  5: buildRailMesh(),
 };
 
 export const VEHICLE_SHADOW_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
@@ -231,6 +277,8 @@ export const VEHICLE_SHADOW_MESHES: Record<VehicleTypeCode, MeshGeometry> = {
   1: buildShadowQuad(VEHICLE_LENGTH_M[1], VEHICLE_WIDTH_M[1]),
   2: buildShadowQuad(VEHICLE_LENGTH_M[2], VEHICLE_WIDTH_M[2]),
   3: buildShadowQuad(VEHICLE_LENGTH_M[3], VEHICLE_WIDTH_M[3]),
+  4: buildShadowQuad(VEHICLE_LENGTH_M[4], VEHICLE_WIDTH_M[4]),
+  5: buildShadowQuad(VEHICLE_LENGTH_M[5], VEHICLE_WIDTH_M[5]),
 };
 
 export const VEHICLE_DOT_RADIUS: Record<VehicleTypeCode, number> = {
@@ -238,4 +286,6 @@ export const VEHICLE_DOT_RADIUS: Record<VehicleTypeCode, number> = {
   1: 4.0,
   2: 3.1,
   3: 1.4,
+  4: 0.9,
+  5: 5.5,
 };

@@ -44,7 +44,7 @@ MAX_OSM_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_BBOX_AREA_KM2 = 25.0
 R_EARTH = 6378137.0
 
-VALID_VEHICLES = ("car", "bus", "truck", "bike")
+VALID_VEHICLES = ("car", "bus", "truck", "bike", "pedestrian", "rail")
 DEMAND_PERIOD_BASE = {
     "light": 4.2,
     "medium": 2.4,
@@ -55,12 +55,16 @@ VEHICLE_SHARE_MULTIPLIER = {
     "bus": 8.0,
     "truck": 7.0,
     "bike": 4.5,
+    "pedestrian": 2.8,
+    "rail": 22.0,
 }
 VEHICLE_SPECS = {
     "car": ("passenger", "veh", "car"),
     "bus": ("bus", "bus", "bus"),
     "truck": ("truck", "truck", "truck"),
     "bike": ("bicycle", "bike", "bike"),
+    "pedestrian": ("pedestrian", "ped", "pedestrian"),
+    "rail": ("tram", "tram", "rail"),
 }
 
 
@@ -130,6 +134,10 @@ def _parse_vehicles(raw: str) -> list[str]:
             item = "truck"
         elif item in ("bicycle", "bikes", "bicycles"):
             item = "bike"
+        elif item in ("ped", "peds", "pedestrians", "person", "walker"):
+            item = "pedestrian"
+        elif item in ("tram", "train", "metro", "subway", "lightrail"):
+            item = "rail"
         if item not in VALID_VEHICLES:
             raise ValueError(f"Unknown vehicle class {item!r}. Allowed: {', '.join(VALID_VEHICLES)}")
         if item not in out:
@@ -200,10 +208,23 @@ def _download_osm_bbox(bbox: tuple[float, float, float, float], out_osm_path: Pa
     raise RuntimeError("Failed to download OSM area:\n  - " + "\n  - ".join(errors))
 
 
-def _build_osm_network(osm_path: Path, out_net: Path, tls_type: str) -> Path:
+def _build_osm_network(
+    osm_path: Path,
+    out_net: Path,
+    tls_type: str,
+    include_pedestrians: bool = False,
+    include_rail: bool = False,
+) -> Path:
     netconvert = shutil.which("netconvert")
     if not netconvert:
         raise RuntimeError("netconvert not found on PATH. Install Eclipse SUMO.")
+
+    # Exclude raw OSM heavy-rail and footway geometries that trigger SUMO 1.18 getConvAngle assertions
+    # around dense station hubs (e.g. Zurich HB). Street trams stay when include_rail is True, and
+    # --sidewalks.guess / --crossings.guess / --walkingareas synthesize clean pedestrian infrastructure.
+    remove_vclasses = ["rail", "rail_urban", "rail_electric", "ship", "pedestrian"]
+    if not include_rail:
+        remove_vclasses.append("tram")
 
     cmd = [
         netconvert,
@@ -221,10 +242,12 @@ def _build_osm_network(osm_path: Path, out_net: Path, tls_type: str) -> Path:
         "--output.original-names",
         "--output.street-names",
         "--junctions.corner-detail", "5",
-        "--remove-edges.by-vclass", "rail,rail_urban,rail_electric,tram,ship,pedestrian",
+        "--remove-edges.by-vclass", ",".join(remove_vclasses),
         "--keep-edges.components", "1",
         "--no-turnarounds.tls", "true",
     ]
+    if include_pedestrians:
+        cmd.extend(["--sidewalks.guess", "--crossings.guess", "--walkingareas"])
     _run(cmd)
     return out_net
 
@@ -254,10 +277,11 @@ def _write_vtypes(work_dir: Path) -> Path:
     vtypes_path.write_text(
         """<?xml version="1.0" encoding="UTF-8"?>
 <additional>
-  <vType id="car" vClass="passenger" length="4.5" minGap="2.5" maxSpeed="13.89" accel="2.6" decel="4.5" sigma="0.5"/>
-  <vType id="bus" vClass="bus" length="11.2" minGap="3.0" maxSpeed="11.1" accel="1.5" decel="3.5" sigma="0.4"/>
-  <vType id="truck" vClass="truck" length="8.2" minGap="3.0" maxSpeed="11.1" accel="1.4" decel="3.5" sigma="0.4"/>
-  <vType id="bike" vClass="bicycle" length="1.8" minGap="1.2" maxSpeed="5.6" accel="1.2" decel="3.0" sigma="0.5"/>
+  <vType id="car" vClass="passenger" length="5.0" minGap="2.5" maxSpeed="13.89" accel="2.6" decel="4.5" sigma="0.5"/>
+  <vType id="bus" vClass="bus" length="12.0" minGap="3.0" maxSpeed="11.1" accel="1.5" decel="3.5" sigma="0.4"/>
+  <vType id="truck" vClass="truck" length="7.1" minGap="3.0" maxSpeed="11.1" accel="1.4" decel="3.5" sigma="0.4"/>
+  <vType id="bike" vClass="bicycle" length="1.6" minGap="1.2" maxSpeed="5.6" accel="1.2" decel="3.0" sigma="0.5"/>
+  <vType id="tram" vClass="tram" length="18.0" minGap="3.0" maxSpeed="13.89" accel="1.2" decel="2.5" sigma="0.2"/>
 </additional>
 """,
         encoding="utf-8",
@@ -288,32 +312,69 @@ def _generate_multiclass_routes(
         trips_path = work_dir / f"trips_{cls}.xml"
         rou_path = work_dir / f"routes_{cls}.rou.xml"
 
-        trip_attrs = 'departLane="best"'
-        cmd = [
-            sys.executable,
-            random_trips,
-            "-n", str(net_path),
-            "-o", str(trips_path),
-            "-r", str(rou_path),
-            "-b", "0",
-            "-e", str(end),
-            "-p", str(period),
-            "--seed", str(seed + idx * 17),
-            "--vehicle-class", vclass,
-            "--vclass", vclass,
-            "--prefix", prefix,
-            "--trip-attributes", trip_attrs,
-            "--fringe-start-attributes", 'departSpeed="max"',
-            "--fringe-factor", "5",
-            "--remove-loops",
-            "--validate",
-        ]
-        if cls == "bike":
-            cmd.extend(["--max-distance", "4000"])
+        if cls == "pedestrian":
+            cmd = [
+                sys.executable,
+                random_trips,
+                "-n", str(net_path),
+                "-o", str(trips_path),
+                "-r", str(rou_path),
+                "-b", "0",
+                "-e", str(end),
+                "-p", str(period),
+                "--seed", str(seed + idx * 17),
+                "--pedestrians",
+                "--prefix", "ped",
+                "--min-distance", "40",
+                "--max-distance", "800",
+                "--validate",
+            ]
+        elif cls == "rail":
+            cmd = [
+                sys.executable,
+                random_trips,
+                "-n", str(net_path),
+                "-o", str(trips_path),
+                "-r", str(rou_path),
+                "-b", "0",
+                "-e", str(end),
+                "-p", str(period),
+                "--seed", str(seed + idx * 17),
+                "--vehicle-class", "tram",
+                "--vclass", "tram",
+                "--prefix", "tram",
+                "--trip-attributes", 'departLane="best"',
+                "--remove-loops",
+                "--min-distance", "80",
+                "--validate",
+            ]
         else:
-            cmd.extend(["--min-distance", "120"])
+            trip_attrs = 'departLane="best"'
+            cmd = [
+                sys.executable,
+                random_trips,
+                "-n", str(net_path),
+                "-o", str(trips_path),
+                "-r", str(rou_path),
+                "-b", "0",
+                "-e", str(end),
+                "-p", str(period),
+                "--seed", str(seed + idx * 17),
+                "--vehicle-class", vclass,
+                "--vclass", vclass,
+                "--prefix", prefix,
+                "--trip-attributes", trip_attrs,
+                "--fringe-start-attributes", 'departSpeed="max"',
+                "--fringe-factor", "5",
+                "--remove-loops",
+                "--validate",
+            ]
+            if cls == "bike":
+                cmd.extend(["--max-distance", "4000"])
+            else:
+                cmd.extend(["--min-distance", "120"])
 
-        # Some compact urban OSM extracts may lack edges for a secondary vClass (e.g. bicycle); skip gracefully.
+        # Some compact urban OSM extracts may lack edges for a secondary vClass (e.g. bicycle/tram); skip gracefully.
         proc = subprocess.run(cmd, cwd=str(work_dir), text=True, capture_output=True)
         if proc.returncode == 0 and rou_path.is_file() and rou_path.stat().st_size > 120:
             route_files.append(rou_path)
@@ -491,7 +552,7 @@ def main() -> int:
     parser.add_argument("-o", "--output", type=Path, required=True, help="Output .sumoviz path (or directory for --ab-compare).")
     parser.add_argument("--name", default=None, help="Scenario display name inside SUMO Lens.")
     parser.add_argument("--scenario-tag", default="Real SUMO Run", help="Scenario badge label.")
-    parser.add_argument("--vehicles", default="car,bus,truck,bike", help="Comma-separated classes: car,bus,truck,bike.")
+    parser.add_argument("--vehicles", default="car,bus,truck,bike", help="Comma-separated classes: car,bus,truck,bike,pedestrian,rail.")
     parser.add_argument("--demand", choices=["light", "medium", "heavy"], default="medium", help="Traffic demand density preset.")
     parser.add_argument("--end", type=int, default=180, help="Simulation duration in seconds (default: 180).")
     parser.add_argument("--step-length", type=float, default=0.5, help="SUMO step length in seconds (default: 0.5).")
@@ -575,8 +636,10 @@ def main() -> int:
         else:
             if bbox is not None:
                 osm_path = _download_osm_bbox(bbox, work_dir / "area.osm.xml", work_dir)
-                net_base = _build_osm_network(osm_path, work_dir / "net_static.net.xml", "static")
-                net_intv = _build_osm_network(osm_path, work_dir / "net_actuated.net.xml", "actuated") if ab_compare else None
+                inc_peds = "pedestrian" in vehicles
+                inc_rail = "rail" in vehicles
+                net_base = _build_osm_network(osm_path, work_dir / "net_static.net.xml", "static", inc_peds, inc_rail)
+                net_intv = _build_osm_network(osm_path, work_dir / "net_actuated.net.xml", "actuated", inc_peds, inc_rail) if ab_compare else None
             elif args.preset == "grid":
                 net_base = _generate_grid_network(work_dir, args.grid_number, args.grid_length, args.lanes, "static")
                 net_intv = _generate_grid_network(work_dir, args.grid_number, args.grid_length, args.lanes, "actuated") if ab_compare else None

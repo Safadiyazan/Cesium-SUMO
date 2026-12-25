@@ -61,6 +61,7 @@ export interface WizardDraft {
 export interface AppShellCallbacks {
   onSelectVariant: (variant: 'baseline' | 'intervention') => void;
   onThemeChange: (theme: ThemeId) => void;
+  onToggleGoogleMaps: (enabled: boolean) => void;
   onTogglePlay: () => void;
   onStep: (deltaFrames: number) => void;
   onScrub: (timeSec: number) => void;
@@ -134,6 +135,8 @@ export class AppShell {
   private readonly deltaPill: HTMLDivElement;
 
   private readonly themeBtns: Map<ThemeId, HTMLButtonElement> = new Map();
+  private readonly gmapsToggleBtn: HTMLButtonElement;
+  private gmapsActive = false;
   private readonly playBtn: HTMLButtonElement;
   private readonly scrubber: HTMLInputElement;
   private readonly scrubberStart: HTMLSpanElement;
@@ -222,6 +225,7 @@ export class AppShell {
   private readonly wizardDemandSelect: HTMLSelectElement;
   private readonly wizardVehicleChecks: Map<WizardVehicleClass, HTMLInputElement> = new Map();
   private readonly wizardAbCheck: HTMLInputElement;
+  private readonly wizardLockCheck: HTMLInputElement;
   private readonly wizardCliPreview: HTMLDivElement;
 
   private currentTheme: ThemeId = 'paper';
@@ -264,7 +268,7 @@ export class AppShell {
     brandMark.append(logo, h1);
 
     const scenarioMeta = el('div', 'scenario-meta');
-    this.scenarioNameEl = el('span', 'scenario-name', 'Midtown NYC');
+    this.scenarioNameEl = el('span', 'scenario-name', 'Zurich, Switzerland');
     this.scenarioSubEl = el('span', 'scenario-sub', 'Loading real OSM run…');
     scenarioMeta.append(this.scenarioNameEl, this.scenarioSubEl);
 
@@ -467,6 +471,21 @@ export class AppShell {
       this.themeBtns.set(id, b);
       stylePill.appendChild(b);
     }
+
+    this.gmapsToggleBtn = el('button', 'ge-btn', 'GMaps');
+    this.gmapsToggleBtn.id = 'btn-gmaps-toggle';
+    this.gmapsToggleBtn.type = 'button';
+    this.gmapsToggleBtn.title = 'Toggle Google Maps underlay';
+    this.gmapsToggleBtn.setAttribute('aria-label', 'Toggle Google Maps underlay');
+    this.gmapsToggleBtn.setAttribute('aria-pressed', 'false');
+    this.gmapsToggleBtn.style.width = 'auto';
+    this.gmapsToggleBtn.style.padding = '0 8px';
+    this.gmapsToggleBtn.style.fontSize = '10px';
+    this.gmapsToggleBtn.style.fontWeight = '600';
+    this.gmapsToggleBtn.addEventListener('click', () => {
+      this.cb.onToggleGoogleMaps(!this.gmapsActive);
+    });
+    stylePill.appendChild(this.gmapsToggleBtn);
 
     const camPill = el('div', 'ge-pill float-surface');
     camPill.setAttribute('role', 'group');
@@ -755,8 +774,8 @@ export class AppShell {
     realNycCard.id = 'btn-load-real-nyc';
     realNycCard.type = 'button';
     realNycCard.append(
-      el('span', 'demo-card-title', 'Midtown NYC (Real OSM · A/B)'),
-      el('span', 'demo-card-sub', '180 lanes · Control (A) vs. Exp (B) · 287 KB')
+      el('span', 'demo-card-title', 'Zurich, Switzerland (Real OSM · A/B)'),
+      el('span', 'demo-card-sub', '1,473 lanes · 497 crosswalks · 12 signals · 441 KB')
     );
     realNycCard.addEventListener('click', () => {
       this.cb.onLoadRealNycSample();
@@ -946,7 +965,7 @@ export class AppShell {
     titleLbl.htmlFor = 'input-export-title';
     this.exportTitleInput = el('input', 'text-input');
     this.exportTitleInput.id = 'input-export-title';
-    this.exportTitleInput.value = 'Midtown NYC';
+    this.exportTitleInput.value = 'Zurich, Switzerland';
     titleGroup.append(titleLbl, this.exportTitleInput);
 
     const timeGrid = el('div', 'form-grid-2');
@@ -1126,7 +1145,7 @@ export class AppShell {
     sizeHdr.style.alignItems = 'center';
     const sizeLbl = el('label', 'field-label', 'Area Side Length');
     sizeLbl.htmlFor = 'range-wizard-size';
-    this.wizardSizeLabel = el('span', 'mono kpi-sub', '650 m');
+    this.wizardSizeLabel = el('span', 'mono kpi-sub', '750 m');
     sizeHdr.append(sizeLbl, this.wizardSizeLabel);
     this.wizardSizeRange = el('input', 'scrubber-range');
     this.wizardSizeRange.id = 'range-wizard-size';
@@ -1134,7 +1153,7 @@ export class AppShell {
     this.wizardSizeRange.min = '300';
     this.wizardSizeRange.max = '1400';
     this.wizardSizeRange.step = '50';
-    this.wizardSizeRange.value = '650';
+    this.wizardSizeRange.value = '750';
     this.wizardSizeRange.addEventListener('input', () => {
       this.wizardSizeLabel.textContent = `${this.wizardSizeRange.value} m`;
       this.cb.onWizardChange(this.getWizardDraft());
@@ -1148,19 +1167,27 @@ export class AppShell {
     this.wizardBboxReadout.id = 'wizard-bbox-readout';
     this.wizardBboxReadout.style.minWidth = '0';
     this.wizardBboxReadout.style.overflowWrap = 'anywhere';
-    this.wizardAreaBadge = el('span', 'seed-chip mono', '0.42 km²');
+    this.wizardAreaBadge = el('span', 'seed-chip mono', '0.56 km²');
     this.wizardAreaBadge.id = 'wizard-area-badge';
     this.wizardAreaBadge.style.whiteSpace = 'nowrap';
     this.wizardAreaBadge.style.flexShrink = '0';
     bboxRow.append(this.wizardBboxReadout, this.wizardAreaBadge);
-    sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow);
+    const lockRow = el('label', 'checkbox-row');
+    lockRow.style.fontSize = '11px';
+    this.wizardLockCheck = el('input');
+    this.wizardLockCheck.id = 'chk-wizard-lock';
+    this.wizardLockCheck.type = 'checkbox';
+    this.wizardLockCheck.checked = false;
+    this.wizardLockCheck.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
+    lockRow.append(this.wizardLockCheck, document.createTextNode('Lock box position'));
+    sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow, lockRow);
 
     const wizNameGroup = el('div', 'field-group');
     const wizNameLbl = el('label', 'field-label', 'Scenario Name');
     wizNameLbl.htmlFor = 'input-wizard-name';
     this.wizardNameInput = el('input', 'text-input');
     this.wizardNameInput.id = 'input-wizard-name';
-    this.wizardNameInput.value = 'Midtown NYC OSM Study';
+    this.wizardNameInput.value = 'Zurich OSM Study';
     this.wizardNameInput.addEventListener('input', () => this.cb.onWizardChange(this.getWizardDraft()));
     wizNameGroup.append(wizNameLbl, this.wizardNameInput);
 
@@ -1219,7 +1246,7 @@ export class AppShell {
     wizGrid.append(durG, stepG);
 
     const vehGroup = el('div', 'field-group');
-    vehGroup.appendChild(el('span', 'field-label', 'Vehicle Classes'));
+    vehGroup.appendChild(el('span', 'field-label', 'Agent Classes'));
     const vehRow = el('div');
     vehRow.style.display = 'flex';
     vehRow.style.flexWrap = 'wrap';
@@ -1229,6 +1256,8 @@ export class AppShell {
       ['bus', 'Buses'],
       ['truck', 'Trucks'],
       ['bike', 'Bikes'],
+      ['pedestrian', 'Peds'],
+      ['rail', 'Rail'],
     ] as [WizardVehicleClass, string][]) {
       const lbl = el('label', 'checkbox-row');
       lbl.style.fontSize = '11px';
@@ -1345,16 +1374,20 @@ export class AppShell {
     const items: [string, string][] =
       theme === 'slate'
         ? [
-            ['#60A5FA', 'Car'],
-            ['#FBBF24', 'Bus'],
-            ['#CBD5E1', 'Truck'],
-            ['#2DD4BF', 'Bike'],
+            ['#8AB4F8', 'Car'],
+            ['#FDD663', 'Bus'],
+            ['#BDC1C6', 'Truck'],
+            ['#81C995', 'Bike'],
+            ['#5BB974', 'Ped'],
+            ['#F28B82', 'Rail'],
           ]
         : [
-            ['#1E5C8A', 'Car'],
-            ['#B45309', 'Bus'],
-            ['#374151', 'Truck'],
-            ['#0F766E', 'Bike'],
+            ['#174EA6', 'Car'],
+            ['#B06000', 'Bus'],
+            ['#3C4043', 'Truck'],
+            ['#137333', 'Bike'],
+            ['#0D652D', 'Ped'],
+            ['#A50E0E', 'Rail'],
           ];
     for (const [hex, name] of items) {
       const span = el('span', 'class-dot-item');
@@ -1372,6 +1405,11 @@ export class AppShell {
       btn.setAttribute('aria-pressed', id === theme ? 'true' : 'false');
     }
     this.syncThemeLegend(theme);
+  }
+
+  setGoogleMapsActive(active: boolean): void {
+    this.gmapsActive = active;
+    this.gmapsToggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
 
   setColorMode(mode: ColorMode): void {
@@ -1631,6 +1669,10 @@ export class AppShell {
 
   isWizardDrawerOpen(): boolean {
     return this.isWizardOpen;
+  }
+
+  isWizardBoxLocked(): boolean {
+    return this.wizardLockCheck.checked;
   }
 
   getWizardDraft(): WizardDraft {

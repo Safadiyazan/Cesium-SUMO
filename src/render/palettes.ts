@@ -20,31 +20,37 @@ export const DELTA_RAMP: DeltaRamp = {
 export const SPEED_RAMP_STOPS = [0, 0.4, 0.75, 1] as const;
 
 const SPEED_RAMP_HEX: Record<ThemeId, readonly [string, string, string, string]> = {
-  paper: ['#B91C1C', '#B45309', '#0F766E', '#1D4ED8'],
-  blueprint: ['#B91C1C', '#B45309', '#0F766E', '#1D4ED8'],
-  slate: ['#F87171', '#FBBF24', '#2DD4BF', '#60A5FA'],
+  // Google Dark Red (congestion) -> Amber -> Dark Green (flow/oxygen) -> Dark Blue (free-flow)
+  paper: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
+  blueprint: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
+  slate: ['#F28B82', '#FDD663', '#81C995', '#8AB4F8'],
 };
 
 const VEHICLE_CLASS_HEX: Record<ThemeId, Record<VehicleTypeCode, string>> = {
-  // High-contrast matte architectural inks (WCAG AA+ on #F7F6F2 / #EDF2F7, zero purple)
+  // "Transit and control the traffic as the heart transports blood and oxygen" — Google Deep Palette
   paper: {
-    0: '#1E5C8A', // car: steel blue
-    1: '#B45309', // bus: transit amber-ochre
-    2: '#374151', // truck: charcoal slate
-    3: '#0F766E', // bike: deep teal
+    0: '#174EA6', // car: Google Dark Blue
+    1: '#B06000', // bus: Transit Amber
+    2: '#3C4043', // truck: Architectural Slate
+    3: '#137333', // bike: Google Dark Green
+    4: '#0D652D', // pedestrian: Deep Forest Green
+    5: '#A50E0E', // rail / tram / metro: Google Dark Red
   },
   blueprint: {
-    0: '#1E5C8A',
-    1: '#B45309',
-    2: '#374151',
-    3: '#0F766E',
+    0: '#174EA6',
+    1: '#B06000',
+    2: '#3C4043',
+    3: '#137333',
+    4: '#0D652D',
+    5: '#A50E0E',
   },
-  // Luminous matte tones (WCAG AA+ on #14181F, zero purple)
   slate: {
-    0: '#60A5FA', // car: architectural sky blue
-    1: '#FBBF24', // bus: transit gold
-    2: '#CBD5E1', // truck: limestone silver
-    3: '#2DD4BF', // bike: bright teal
+    0: '#8AB4F8',
+    1: '#FDD663',
+    2: '#BDC1C6',
+    3: '#81C995',
+    4: '#5BB974',
+    5: '#F28B82',
   },
 };
 
@@ -57,6 +63,9 @@ export interface ThemeMeta {
   readonly roadRgba: RgbaTuple;
   readonly roadCasingRgba: RgbaTuple;
   readonly laneDividerRgba: RgbaTuple;
+  readonly crosswalkRgba: RgbaTuple;
+  readonly signalRgba: RgbaTuple;
+  readonly parkFillRgba: RgbaTuple;
   readonly gridMinorRgba: RgbaTuple;
   readonly gridMajorRgba: RgbaTuple;
   readonly shadowRgba: RgbaTuple;
@@ -73,15 +82,18 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
     label: 'Architectural Paper',
     isDark: false,
     backgroundHex: '#F7F6F2',
-    roadHex: '#E2DFD7',
-    roadRgba: [216, 212, 202, 240],
-    roadCasingRgba: [184, 179, 168, 255],
-    laneDividerRgba: [247, 246, 242, 210],
+    roadHex: '#E5E3DD',
+    roadRgba: [228, 226, 220, 248],
+    roadCasingRgba: [189, 193, 198, 255], // crisp Figma curb/sidewalk edge
+    laneDividerRgba: [255, 255, 255, 235],
+    crosswalkRgba: [255, 255, 255, 240],
+    signalRgba: [165, 14, 14, 235], // Dark Red signal node
+    parkFillRgba: [19, 115, 51, 38], // Soft Google Dark Green
     gridMinorRgba: [148, 163, 184, 58],
     gridMajorRgba: [100, 116, 139, 98],
-    shadowRgba: [15, 23, 42, 62],
+    shadowRgba: [23, 30, 42, 68],
     dotStrokeRgba: [247, 246, 242, 235],
-    hudBgRgba: 'rgba(247, 246, 242, 0.88)',
+    hudBgRgba: 'rgba(247, 246, 242, 0.90)',
     hudBorderRgba: 'rgba(30, 41, 59, 0.16)',
     hudTextHex: '#181C22',
     hudMutedHex: '#4B5563',
@@ -92,14 +104,17 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
     isDark: true,
     backgroundHex: '#14181F',
     roadHex: '#232A36',
-    roadRgba: [42, 50, 64, 240],
-    roadCasingRgba: [24, 30, 40, 255],
-    laneDividerRgba: [139, 149, 165, 115],
+    roadRgba: [42, 50, 64, 245],
+    roadCasingRgba: [71, 85, 105, 220],
+    laneDividerRgba: [148, 163, 184, 140],
+    crosswalkRgba: [226, 232, 240, 200],
+    signalRgba: [242, 139, 130, 235],
+    parkFillRgba: [129, 201, 149, 42],
     gridMinorRgba: [100, 116, 139, 55],
     gridMajorRgba: [148, 163, 184, 96],
-    shadowRgba: [0, 0, 0, 115],
+    shadowRgba: [0, 0, 0, 120],
     dotStrokeRgba: [20, 24, 31, 235],
-    hudBgRgba: 'rgba(20, 24, 31, 0.86)',
+    hudBgRgba: 'rgba(20, 24, 31, 0.88)',
     hudBorderRgba: 'rgba(148, 163, 184, 0.24)',
     hudTextHex: '#F1F5F9',
     hudMutedHex: '#94A3B8',
@@ -109,16 +124,19 @@ export const THEME_META: Record<ThemeId, ThemeMeta> = {
     label: 'Blueprint (Offline)',
     isDark: false,
     backgroundHex: '#EDF2F7',
-    roadHex: '#DDE5EE',
-    roadRgba: [215, 224, 235, 245],
-    roadCasingRgba: [148, 163, 184, 255],
-    laneDividerRgba: [255, 255, 255, 220],
-    gridMinorRgba: [100, 126, 156, 62],
-    gridMajorRgba: [59, 89, 124, 110],
-    shadowRgba: [15, 31, 52, 54],
+    roadHex: '#E0E8F0',
+    roadRgba: [220, 229, 239, 248],
+    roadCasingRgba: [23, 78, 166, 120], // Google Dark Blue drafting outline
+    laneDividerRgba: [255, 255, 255, 235],
+    crosswalkRgba: [255, 255, 255, 245],
+    signalRgba: [165, 14, 14, 230],
+    parkFillRgba: [19, 115, 51, 34],
+    gridMinorRgba: [23, 78, 166, 36],
+    gridMajorRgba: [23, 78, 166, 76],
+    shadowRgba: [15, 31, 52, 58],
     dotStrokeRgba: [237, 242, 247, 245],
-    hudBgRgba: 'rgba(237, 242, 247, 0.90)',
-    hudBorderRgba: 'rgba(30, 58, 95, 0.20)',
+    hudBgRgba: 'rgba(237, 242, 247, 0.92)',
+    hudBorderRgba: 'rgba(23, 78, 166, 0.22)',
     hudTextHex: '#0F172A',
     hudMutedHex: '#475569',
   },
@@ -157,18 +175,24 @@ const VEHICLE_CLASS_RGB: Record<ThemeId, Record<VehicleTypeCode, RgbTuple>> = {
     1: hexToRgb(VEHICLE_CLASS_HEX.paper[1]),
     2: hexToRgb(VEHICLE_CLASS_HEX.paper[2]),
     3: hexToRgb(VEHICLE_CLASS_HEX.paper[3]),
+    4: hexToRgb(VEHICLE_CLASS_HEX.paper[4]),
+    5: hexToRgb(VEHICLE_CLASS_HEX.paper[5]),
   },
   blueprint: {
     0: hexToRgb(VEHICLE_CLASS_HEX.blueprint[0]),
     1: hexToRgb(VEHICLE_CLASS_HEX.blueprint[1]),
     2: hexToRgb(VEHICLE_CLASS_HEX.blueprint[2]),
     3: hexToRgb(VEHICLE_CLASS_HEX.blueprint[3]),
+    4: hexToRgb(VEHICLE_CLASS_HEX.blueprint[4]),
+    5: hexToRgb(VEHICLE_CLASS_HEX.blueprint[5]),
   },
   slate: {
     0: hexToRgb(VEHICLE_CLASS_HEX.slate[0]),
     1: hexToRgb(VEHICLE_CLASS_HEX.slate[1]),
     2: hexToRgb(VEHICLE_CLASS_HEX.slate[2]),
     3: hexToRgb(VEHICLE_CLASS_HEX.slate[3]),
+    4: hexToRgb(VEHICLE_CLASS_HEX.slate[4]),
+    5: hexToRgb(VEHICLE_CLASS_HEX.slate[5]),
   },
 };
 

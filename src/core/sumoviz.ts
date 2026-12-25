@@ -12,10 +12,21 @@ export const MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 export const MAX_DECOMPRESSION_RATIO = 20;
 export const MAX_RECORDS = 8_000_000;
 
-const R_EARTH = 6378137;
+const WGS84_A = 6378137.0;
+const WGS84_F = 1 / 298.257223563;
+const WGS84_E2 = WGS84_F * (2 - WGS84_F);
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const HEADER_BYTES = 16;
+
+function wgs84Radii(originLatDeg: number): [number, number] {
+  const sinLat = Math.sin(originLatDeg * DEG_TO_RAD);
+  const w = 1 - WGS84_E2 * sinLat * sinLat;
+  const sqrtW = Math.sqrt(w);
+  const rn = WGS84_A / sqrtW; // prime-vertical radius (E-W)
+  const rm = (WGS84_A * (1 - WGS84_E2)) / (w * sqrtW); // meridional radius (N-S)
+  return [rm, rn];
+}
 
 function align4(n: number): number {
   return (n + 3) & ~3;
@@ -49,9 +60,10 @@ export function metersToLonLat(
   originLon: number,
   originLat: number
 ): [number, number] {
+  const [rm, rn] = wgs84Radii(originLat);
   const cosLat = Math.max(1e-6, Math.cos(originLat * DEG_TO_RAD));
-  const lon = originLon + (dx / (R_EARTH * cosLat)) * RAD_TO_DEG;
-  const lat = originLat + (dy / R_EARTH) * RAD_TO_DEG;
+  const lon = originLon + (dx / (rn * cosLat)) * RAD_TO_DEG;
+  const lat = originLat + (dy / rm) * RAD_TO_DEG;
   return [lon, lat];
 }
 
@@ -61,9 +73,10 @@ export function lonLatToMeters(
   originLon: number,
   originLat: number
 ): [number, number] {
+  const [rm, rn] = wgs84Radii(originLat);
   const cosLat = Math.max(1e-6, Math.cos(originLat * DEG_TO_RAD));
-  const dx = (lon - originLon) * DEG_TO_RAD * R_EARTH * cosLat;
-  const dy = (lat - originLat) * DEG_TO_RAD * R_EARTH;
+  const dx = (lon - originLon) * DEG_TO_RAD * rn * cosLat;
+  const dy = (lat - originLat) * DEG_TO_RAD * rm;
   return [dx, dy];
 }
 

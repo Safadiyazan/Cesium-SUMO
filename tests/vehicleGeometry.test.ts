@@ -29,7 +29,7 @@ function bounds(positions: Float32Array) {
 }
 
 describe('SUMO 1.18 vehicle mesh dimensions & front-bumper origin', () => {
-  const codes: VehicleTypeCode[] = [0, 1, 2, 3];
+  const codes: VehicleTypeCode[] = [0, 1, 2, 3, 4, 5];
 
   it('places every vehicle front bumper at local y=0 and extends rearward by exact SUMO default length', () => {
     for (const code of codes) {
@@ -42,8 +42,8 @@ describe('SUMO 1.18 vehicle mesh dimensions & front-bumper origin', () => {
     }
   });
 
-  it('matches Eclipse SUMO 1.18 default vClass body lengths (car 5.0, bus 12.0, truck 7.1, bike 1.6)', () => {
-    expect(VEHICLE_LENGTH_M).toEqual({ 0: 5.0, 1: 12.0, 2: 7.1, 3: 1.6 });
+  it('matches Eclipse SUMO 1.18 default vClass body lengths plus pedestrian and rail', () => {
+    expect(VEHICLE_LENGTH_M).toEqual({ 0: 5.0, 1: 12.0, 2: 7.1, 3: 1.6, 4: 0.6, 5: 18.0 });
   });
 
   it('aligns oriented shadow quads directly beneath each vehicle body footprint', () => {

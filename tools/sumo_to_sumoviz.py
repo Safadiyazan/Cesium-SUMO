@@ -36,16 +36,22 @@ SUMOVIZ_MAGIC = b"SVIZ"
 SUMOVIZ_SCHEMA_VERSION = 1
 HEADER_BYTES = 16
 R_EARTH = 6378137.0
+WGS84_F = 1.0 / 298.257223563
+WGS84_E2 = WGS84_F * (2.0 - WGS84_F)
 DEG_TO_RAD = math.pi / 180.0
 DEFAULT_MAX_RECORDS = 8_000_000
 MAX_LANES = 25_000
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
-VTYPE_NAMES = ["car", "bus", "truck", "bike"]
+VTYPE_NAMES = ["car", "bus", "truck", "bike", "pedestrian", "rail"]
 
 _FORBIDDEN_XML_RE = re.compile(rb"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
-_BUS_RE = re.compile(r"(?:^|[^a-z])(?:bus|coach|tram|transit|shuttle)")
+_RAIL_RE = re.compile(r"(?:^|[^a-z])(?:rail|train|tram|subway|metro|lightrail|s-bahn|u-bahn)")
+_PED_RE = re.compile(r"(?:^|[^a-z])(?:ped|pedestrian|person|walker|foot)")
+_BUS_RE = re.compile(r"(?:^|[^a-z])(?:bus|coach|transit|shuttle)")
 _TRUCK_RE = re.compile(r"(?:^|[^a-z])(?:truck|trailer|hgv|delivery|lorry|freight|cargo|semi)")
 _BIKE_RE = re.compile(r"(?:^|[^a-z])(?:bike|bicycle|cycle|moped|motor|scooter|ebike)")
+_RAIL_PREFIXES = ("rail", "train", "tram", "metro", "subway")
+_PED_PREFIXES = ("ped", "person", "walker")
 _BUS_PREFIXES = ("bus", "coach")
 _TRUCK_PREFIXES = ("truck", "trailer", "delivery")
 _BIKE_PREFIXES = ("bike", "bicycle", "moped", "motor")
@@ -144,19 +150,28 @@ def encode_speed_u16(mps: float) -> int:
 
 
 def lonlat_to_meters(lon: float, lat: float, origin_lon: float, origin_lat: float) -> tuple[float, float]:
+    sin_lat = math.sin(origin_lat * DEG_TO_RAD)
+    w = 1.0 - WGS84_E2 * sin_lat * sin_lat
+    sqrt_w = math.sqrt(w)
+    rn = R_EARTH / sqrt_w
+    rm = (R_EARTH * (1.0 - WGS84_E2)) / (w * sqrt_w)
     cos_lat = max(1e-6, math.cos(origin_lat * DEG_TO_RAD))
-    dx = (lon - origin_lon) * DEG_TO_RAD * R_EARTH * cos_lat
-    dy = (lat - origin_lat) * DEG_TO_RAD * R_EARTH
+    dx = (lon - origin_lon) * DEG_TO_RAD * rn * cos_lat
+    dy = (lat - origin_lat) * DEG_TO_RAD * rm
     return dx, dy
 
 
 def classify_vtype(type_attr: Optional[str], veh_id_str: str) -> int:
-    """Classify SUMO vehicle type: 0=car, 1=bus, 2=truck, 3=bike.
+    """Classify SUMO agent type: 0=car, 1=bus, 2=truck, 3=bike, 4=pedestrian, 5=rail.
 
-    Uses the SUMO `type` attribute first; falls back to vehicle ID prefix only if `type` is missing.
+    Uses the SUMO `type` attribute first; falls back to vehicle/person ID prefix only if `type` is missing.
     """
     if type_attr is not None and type_attr.strip():
         s = type_attr.strip().lower()
+        if _RAIL_RE.search(s):
+            return 5
+        if _PED_RE.search(s):
+            return 4
         if _BUS_RE.search(s):
             return 1
         if _TRUCK_RE.search(s):
@@ -166,6 +181,10 @@ def classify_vtype(type_attr: Optional[str], veh_id_str: str) -> int:
         return 0
 
     low_id = veh_id_str.strip().lower()
+    if low_id.startswith(_RAIL_PREFIXES):
+        return 5
+    if low_id.startswith(_PED_PREFIXES):
+        return 4
     if low_id.startswith(_BUS_PREFIXES):
         return 1
     if low_id.startswith(_TRUCK_PREFIXES):
@@ -218,6 +237,8 @@ class NetData:
     proj_parameter: str
     xy_to_lonlat: Optional[Callable[[float, float], Optional[tuple[float, float]]]]
     lanes: list[dict[str, object]]
+    crosswalks: list[dict[str, object]]
+    signals: list[dict[str, float]]
 
 
 def _build_utm_wgs84_projector(
@@ -365,10 +386,13 @@ def parse_net_xml(net_path: Path) -> NetData:
     conv_bounds: Optional[tuple[float, float, float, float]] = None
     proj_parameter = "!"
     raw_lanes: list[tuple[str, list[tuple[float, float]], Optional[float], Optional[float]]] = []
+    raw_crosswalks: list[tuple[list[tuple[float, float]], Optional[float]]] = []
+    raw_signals: list[tuple[float, float]] = []
 
     raw_fh, safe_stream = _open_xml_safe(net_path)
     try:
         in_internal_edge = False
+        in_crossing_edge = False
         root: Optional[ET.Element] = None
         for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
             if root is None and event == "start":
@@ -394,13 +418,45 @@ def parse_net_xml(net_path: Path) -> NetData:
                     if proj_attr is not None:
                         proj_parameter = proj_attr.strip()
                 elif tag == "edge":
-                    in_internal_edge = elem.attrib.get("function") == "internal"
+                    fn = elem.attrib.get("function", "")
+                    in_internal_edge = fn == "internal"
+                    in_crossing_edge = fn == "crossing"
+                elif tag == "junction" and elem.attrib.get("type") == "traffic_light":
+                    jx_s = elem.attrib.get("x")
+                    jy_s = elem.attrib.get("y")
+                    if jx_s is not None and jy_s is not None:
+                        try:
+                            jx, jy = float(jx_s), float(jy_s)
+                            if math.isfinite(jx) and math.isfinite(jy):
+                                raw_signals.append((jx, jy))
+                        except ValueError:
+                            pass
             else:
-                if tag == "lane" and not in_internal_edge and len(raw_lanes) < MAX_LANES:
+                if tag == "lane" and in_crossing_edge and len(raw_crosswalks) < 2000:
+                    shape_str = elem.attrib.get("shape", "")
+                    if shape_str:
+                        coords: list[tuple[float, float]] = []
+                        for tok in shape_str.strip().split():
+                            pt = _parse_float_pair(tok)
+                            if pt is not None:
+                                coords.append(pt)
+                        if len(coords) >= 2:
+                            w_val: Optional[float] = None
+                            w_str = elem.attrib.get("width")
+                            if w_str is not None:
+                                try:
+                                    wf = float(w_str)
+                                    if math.isfinite(wf) and wf > 0:
+                                        w_val = round(wf, 2)
+                                except ValueError:
+                                    pass
+                            raw_crosswalks.append((coords, w_val))
+                    elem.clear()
+                elif tag == "lane" and not in_internal_edge and not in_crossing_edge and len(raw_lanes) < MAX_LANES:
                     lane_id = elem.attrib.get("id", "")
                     shape_str = elem.attrib.get("shape", "")
                     if lane_id and not lane_id.startswith(":") and shape_str:
-                        coords: list[tuple[float, float]] = []
+                        coords = []
                         for tok in shape_str.strip().split():
                             pt = _parse_float_pair(tok)
                             if pt is not None:
@@ -412,9 +468,9 @@ def parse_net_xml(net_path: Path) -> NetData:
                             s_str = elem.attrib.get("speed")
                             if w_str is not None:
                                 try:
-                                    w_val = float(w_str)
-                                    if math.isfinite(w_val) and w_val > 0:
-                                        width = round(w_val, 3)
+                                    w_val_f = float(w_str)
+                                    if math.isfinite(w_val_f) and w_val_f > 0:
+                                        width = round(w_val_f, 3)
                                 except ValueError:
                                     pass
                             if s_str is not None:
@@ -428,6 +484,7 @@ def parse_net_xml(net_path: Path) -> NetData:
                     elem.clear()
                 elif tag == "edge":
                     in_internal_edge = False
+                    in_crossing_edge = False
                     elem.clear()
                     if root is not None:
                         root.clear()
@@ -464,21 +521,22 @@ def parse_net_xml(net_path: Path) -> NetData:
         else:
             xy_to_lonlat = None
 
+    def _proj_pt(x: float, y: float) -> Optional[tuple[float, float]]:
+        if coord_mode == "wgs84" and xy_to_lonlat is not None:
+            ll = xy_to_lonlat(x, y)
+            if ll is None:
+                return None
+            return lonlat_to_meters(ll[0], ll[1], origin_lon, origin_lat)
+        return x - center_x, y - center_y
+
     lanes_out: list[dict[str, object]] = []
     for lane_id, coords, width, speed_limit in raw_lanes:
         pts_flat: list[float] = []
         for x, y in coords:
-            if coord_mode == "wgs84" and xy_to_lonlat is not None:
-                ll = xy_to_lonlat(x, y)
-                if ll is None:
-                    continue
-                dx, dy = lonlat_to_meters(ll[0], ll[1], origin_lon, origin_lat)
-            else:
-                dx = x - center_x
-                dy = y - center_y
-            if math.isfinite(dx) and math.isfinite(dy):
-                pts_flat.append(round(dx, 3))
-                pts_flat.append(round(dy, 3))
+            res = _proj_pt(x, y)
+            if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
+                pts_flat.append(round(res[0], 3))
+                pts_flat.append(round(res[1], 3))
         if len(pts_flat) < 4:
             continue
         lane_obj: dict[str, object] = {"id": lane_id, "pts": pts_flat}
@@ -487,6 +545,26 @@ def parse_net_xml(net_path: Path) -> NetData:
         if speed_limit is not None:
             lane_obj["speedLimit"] = speed_limit
         lanes_out.append(lane_obj)
+
+    crosswalks_out: list[dict[str, object]] = []
+    for coords, cw_w in raw_crosswalks:
+        pts_flat = []
+        for x, y in coords:
+            res = _proj_pt(x, y)
+            if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
+                pts_flat.append(round(res[0], 3))
+                pts_flat.append(round(res[1], 3))
+        if len(pts_flat) >= 4:
+            cw_obj: dict[str, object] = {"pts": pts_flat}
+            if cw_w is not None:
+                cw_obj["width"] = cw_w
+            crosswalks_out.append(cw_obj)
+
+    signals_out: list[dict[str, float]] = []
+    for jx, jy in raw_signals[:1000]:
+        res = _proj_pt(jx, jy)
+        if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
+            signals_out.append({"dx": round(res[0], 2), "dy": round(res[1], 2)})
 
     return NetData(
         coord_mode=coord_mode,
@@ -499,6 +577,8 @@ def parse_net_xml(net_path: Path) -> NetData:
         proj_parameter=proj_parameter,
         xy_to_lonlat=xy_to_lonlat,
         lanes=lanes_out,
+        crosswalks=crosswalks_out,
+        signals=signals_out,
     )
 
 
@@ -766,7 +846,12 @@ def convert_fcd_to_sumoviz(
     }
     flags = 0
     if lanes_out:
-        manifest["network"] = {"lanes": lanes_out}
+        net_manifest: dict[str, object] = {"lanes": lanes_out}
+        if net_data is not None and net_data.crosswalks:
+            net_manifest["crosswalks"] = net_data.crosswalks
+        if net_data is not None and net_data.signals:
+            net_manifest["signals"] = net_data.signals
+        manifest["network"] = net_manifest
         flags = 1
 
     manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

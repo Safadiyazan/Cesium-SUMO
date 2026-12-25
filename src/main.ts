@@ -83,6 +83,7 @@ class SumoLensApp {
   private rafId = 0;
   private dragDepth = 0;
   private needsRender = true;
+  private lockedWizardCenter: [number, number] | null = null;
 
   constructor() {
     const root = document.getElementById('app');
@@ -104,6 +105,21 @@ class SumoLensApp {
       {
         onSelectVariant: (v) => this.selectVariant(v),
         onThemeChange: (t) => this.setTheme(t),
+        onToggleGoogleMaps: (enabled) => {
+          const key = loadBasemapConfig().apiKey?.trim() || getEmbeddedGoogleDemoKey();
+          void this.scene
+            .setGoogleMapsJsEnabled(enabled, key)
+            .then((ok) => {
+              this.shell.setGoogleMapsActive(ok);
+              if (ok) this.shell.showNotice('Google Maps JS underlay enabled.');
+            })
+            .catch((err) => {
+              this.shell.setGoogleMapsActive(false);
+              this.shell.showNotice(
+                sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Maps underlay failed.')
+              );
+            });
+        },
         onTogglePlay: () => this.togglePlay(),
         onStep: (delta) => this.stepFrames(delta),
         onScrub: (sec) => this.scrubTo(sec),
@@ -423,14 +439,14 @@ class SumoLensApp {
     try {
       if (explicit) {
         this.shell.setLoadError(null, false);
-        this.shell.setLoadProgress(true, 20, 'Fetching Real Eclipse SUMO 1.18 Midtown NYC A/B…');
+        this.shell.setLoadProgress(true, 20, 'Fetching Real Eclipse SUMO 1.18 Zurich A/B…');
       }
       const [baseRes, intvRes] = await Promise.all([
-        fetch('./samples/nyc-baseline.sumoviz', { signal: AbortSignal.timeout(10_000) }),
-        fetch('./samples/nyc-intervention.sumoviz', { signal: AbortSignal.timeout(10_000) }),
+        fetch('./samples/zurich-baseline.sumoviz', { signal: AbortSignal.timeout(10_000) }),
+        fetch('./samples/zurich-intervention.sumoviz', { signal: AbortSignal.timeout(10_000) }),
       ]);
       if (!baseRes.ok || !intvRes.ok) {
-        throw new Error(`HTTP ${baseRes.status}/${intvRes.status} loading NYC OSM samples`);
+        throw new Error(`HTTP ${baseRes.status}/${intvRes.status} loading Zurich OSM samples`);
       }
       const [baseBuf, intvBuf] = await Promise.all([baseRes.arrayBuffer(), intvRes.arrayBuffer()]);
       const [baseBundle, intvBundle] = await Promise.all([
@@ -439,36 +455,42 @@ class SumoLensApp {
       ]);
       const paired = pairSumoVizBundles([baseBundle, intvBundle]);
       const pair: ScenarioPair = {
-        id: 'nyc-real-osm',
-        label: 'Midtown NYC — Real OSM SUMO 1.18',
-        subtitle: '180 lanes · Control (A) vs. Exp (B) · 0 col',
+        id: 'zurich-real-osm',
+        label: 'Zurich, Switzerland — Real OSM SUMO 1.18',
+        subtitle: '1,473 lanes · 497 crosswalks · 12 signals · 0 col',
         defaultTheme: 'paper',
         baseline: paired.baseline,
         intervention: paired.intervention,
-        cameraHint: { zoom: 16.4, pitch: 56, bearing: -18 },
+        cameraHint: { zoom: 16.0, pitch: 56, bearing: -18 },
       };
       this.shell.setLoadProgress(false);
       if (explicit) this.shell.closeModals();
       // Only silently upgrade Frame 1 if user hasn't already loaded a different dataset
       if (explicit || this.pair.id === 'nyc-corridor') {
         this.applyScenarioPair(pair, true);
-        if (explicit) this.shell.showNotice('Loaded real Eclipse SUMO 1.18 Midtown NYC A/B.');
+        if (explicit) this.shell.showNotice('Loaded real Eclipse SUMO 1.18 Zurich A/B.');
       }
     } catch (err) {
       if (explicit) {
         this.shell.setLoadProgress(false);
         this.shell.setLoadError(
-          sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to load real NYC OSM sample.')
+          sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to load real Zurich OSM sample.')
         );
       } else {
-        console.warn('[sumo-lens] nyc sample auto-load skipped:', err);
+        console.warn('[sumo-lens] zurich sample auto-load skipped:', err);
       }
     }
   }
 
   private buildCurrentWizardRecipe(draft?: WizardDraft): OsmWizardRecipe {
     const d = draft ?? this.shell.getWizardDraft();
-    const [lon, lat] = this.scene.getCenter();
+    const locked = this.shell.isWizardBoxLocked();
+    if (locked && !this.lockedWizardCenter) {
+      this.lockedWizardCenter = this.scene.getCenter();
+    } else if (!locked) {
+      this.lockedWizardCenter = null;
+    }
+    const [lon, lat] = this.lockedWizardCenter ?? this.scene.getCenter();
     const half = d.sizeM * 0.5;
     return {
       schemaVersion: 1,
@@ -492,6 +514,7 @@ class SumoLensApp {
 
   private handleWizardToggle(open: boolean): void {
     if (!open) {
+      this.lockedWizardCenter = null;
       this.scene.setSelectionBbox(null);
       if (this.activeBundle.manifest.coordMode === 'wgs84') {
         this.scene.setCameraPreset('hero');
@@ -500,13 +523,13 @@ class SumoLensApp {
     }
     if (this.theme === 'blueprint' && this.activeBundle.manifest.coordMode === 'local_xy') {
       this.setTheme('paper');
-      const nyc = CITY_PRESETS[0];
-      this.scene.flyToLngLat(nyc.lon, nyc.lat, 15.8, 18);
+      const preset = CITY_PRESETS[0];
+      this.scene.flyToLngLat(preset.lon, preset.lat, 15.8, 18);
     } else {
       const [lon, lat] = this.scene.getCenter();
       if (Math.abs(lon) < 0.01 && Math.abs(lat) < 0.01) {
-        const nyc = CITY_PRESETS[0];
-        this.scene.flyToLngLat(nyc.lon, nyc.lat, 15.8, 18);
+        const preset = CITY_PRESETS[0];
+        this.scene.flyToLngLat(preset.lon, preset.lat, 15.8, 18);
       } else {
         this.scene.flyToLngLat(lon, lat, Math.min(16.0, this.scene.getZoom()), 18);
       }
@@ -518,6 +541,7 @@ class SumoLensApp {
   private handleWizardCityPreset(cityId: string): void {
     const city = CITY_PRESETS.find((c) => c.id === cityId) ?? CITY_PRESETS[0];
     if (this.theme === 'blueprint') this.setTheme('paper');
+    this.lockedWizardCenter = this.shell.isWizardBoxLocked() ? [city.lon, city.lat] : null;
     this.shell.setWizardPresetFields(city.label.split('(')[0].trim() + ' OSM Study', city.defaultSizeM);
     this.scene.flyToLngLat(city.lon, city.lat, city.zoom, 18);
     window.setTimeout(() => this.refreshWizardOverlay(), 640);
@@ -537,6 +561,7 @@ class SumoLensApp {
       }
       if (this.theme === 'blueprint') this.setTheme('paper');
       const shortName = result.label.split(',')[0].trim() || query;
+      this.lockedWizardCenter = this.shell.isWizardBoxLocked() ? [result.lon, result.lat] : null;
       this.shell.setWizardPresetFields(`${shortName} OSM Study`, this.shell.getWizardDraft().sizeM);
       this.scene.flyToLngLat(result.lon, result.lat, 15.8, 18);
       window.setTimeout(() => this.refreshWizardOverlay(), 640);
