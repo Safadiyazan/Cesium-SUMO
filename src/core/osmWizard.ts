@@ -40,11 +40,22 @@ export const CITY_PRESETS: readonly CityPreset[] = [
   { id: 'tyo', label: 'Tokyo (Shibuya Crossing)', lon: 139.7016, lat: 35.6595, zoom: 16.1, defaultSizeM: 600 },
 ] as const;
 
-const R_EARTH = 6378137;
+const WGS84_A = 6378137;
+const WGS84_F = 1 / 298.257223563;
+const WGS84_E2 = WGS84_F * (2 - WGS84_F);
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const VALID_DEMANDS: ReadonlySet<DemandPreset> = new Set(['light', 'medium', 'heavy']);
 const VALID_VEHICLES: ReadonlySet<WizardVehicleClass> = new Set(['car', 'bus', 'truck', 'bike', 'pedestrian', 'rail']);
+
+function wgs84Radii(latDeg: number): [number, number] {
+  const sinLat = Math.sin(latDeg * DEG_TO_RAD);
+  const w = 1 - WGS84_E2 * sinLat * sinLat;
+  const sqrtW = Math.sqrt(w);
+  const rn = WGS84_A / sqrtW;
+  const rm = (WGS84_A * (1 - WGS84_E2)) / (w * sqrtW);
+  return [rm, rn];
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -61,9 +72,10 @@ export function computeBboxAroundCenter(
   const hw = Math.max(50, Math.min(5000, Number.isFinite(halfWidthMeters) ? halfWidthMeters : 325));
   const hh = Math.max(50, Math.min(5000, Number.isFinite(halfHeightMeters) ? halfHeightMeters : hw));
 
+  const [rm, rn] = wgs84Radii(safeLat);
   const cosLat = Math.max(1e-6, Math.cos(safeLat * DEG_TO_RAD));
-  const dLon = (hw / (R_EARTH * cosLat)) * RAD_TO_DEG;
-  const dLat = (hh / R_EARTH) * RAD_TO_DEG;
+  const dLon = (hw / (rn * cosLat)) * RAD_TO_DEG;
+  const dLat = (hh / rm) * RAD_TO_DEG;
 
   return {
     west: clamp(safeLon - dLon, -180, 180),
@@ -75,9 +87,10 @@ export function computeBboxAroundCenter(
 
 export function computeBboxAreaKm2(bbox: OsmBbox): number {
   const midLat = (bbox.south + bbox.north) * 0.5;
+  const [rm, rn] = wgs84Radii(midLat);
   const cosLat = Math.max(1e-6, Math.cos(midLat * DEG_TO_RAD));
-  const wM = Math.max(0, bbox.east - bbox.west) * DEG_TO_RAD * R_EARTH * cosLat;
-  const hM = Math.max(0, bbox.north - bbox.south) * DEG_TO_RAD * R_EARTH;
+  const wM = Math.max(0, bbox.east - bbox.west) * DEG_TO_RAD * rn * cosLat;
+  const hM = Math.max(0, bbox.north - bbox.south) * DEG_TO_RAD * rm;
   return (wM * hM) / 1_000_000;
 }
 

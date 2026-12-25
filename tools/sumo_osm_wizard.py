@@ -518,6 +518,7 @@ def _convert_to_sumoviz(
     warmup: float,
     use_gzip: bool,
     free_flow_speed: float = 13.89,
+    osm_path: Path | None = None,
 ) -> None:
     cmd = [
         sys.executable,
@@ -532,6 +533,8 @@ def _convert_to_sumoviz(
     ]
     if net_path and net_path.is_file():
         cmd.extend(["--net", str(net_path)])
+    if osm_path and osm_path.is_file():
+        cmd.extend(["--osm", str(osm_path)])
     if use_gzip:
         cmd.append("--gzip")
     _run(cmd)
@@ -634,6 +637,7 @@ def main() -> int:
             )
             _convert_to_sumoviz(fcd_base, net_base, base_out, display_name, args.scenario_tag, args.warmup, args.gzip, args.free_flow_speed)
         else:
+            osm_path: Path | None = None
             if bbox is not None:
                 osm_path = _download_osm_bbox(bbox, work_dir / "area.osm.xml", work_dir)
                 inc_peds = "pedestrian" in vehicles
@@ -656,7 +660,7 @@ def main() -> int:
 
             col_base = _run_sumo_and_report(sumo_bin, net_base, route_files, None, fcd_base, end, step_length, seed)
             base_tag = f"Baseline · Fixed-Time ({col_base} col)" if ab_compare else args.scenario_tag
-            _convert_to_sumoviz(fcd_base, net_base, base_out, display_name, base_tag, args.warmup, args.gzip, args.free_flow_speed)
+            _convert_to_sumoviz(fcd_base, net_base, base_out, display_name, base_tag, args.warmup, args.gzip, args.free_flow_speed, osm_path=osm_path)
 
             if net_intv is not None and intv_out is not None:
                 col_intv = _run_sumo_and_report(
@@ -671,7 +675,7 @@ def main() -> int:
                     extra_args=["--tls.actuated.jam-threshold", "15"],
                 )
                 intv_tag = f"Intervention · Actuated ({col_intv} col)"
-                _convert_to_sumoviz(fcd_intv, net_intv, intv_out, display_name, intv_tag, args.warmup, args.gzip, args.free_flow_speed)
+                _convert_to_sumoviz(fcd_intv, net_intv, intv_out, display_name, intv_tag, args.warmup, args.gzip, args.free_flow_speed, osm_path=osm_path)
 
             if args.keep_sumo_files is not None:
                 args.keep_sumo_files.mkdir(parents=True, exist_ok=True)

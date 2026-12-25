@@ -87,6 +87,9 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(base.manifest.network?.lanes.length).toBeGreaterThan(100);
     expect(base.manifest.network?.crosswalks?.length).toBeGreaterThan(0);
     expect(base.manifest.network?.signals?.length).toBeGreaterThan(0);
+    expect(base.manifest.network?.parks?.length).toBeGreaterThan(0);
+    expect(Array.from(base.vType).some((t) => t === 4)).toBe(true);
+    expect(Array.from(base.vType).some((t) => t === 5)).toBe(true);
     expect(base.frameCount).toBe(360);
     expect(intv.frameCount).toBe(360);
 

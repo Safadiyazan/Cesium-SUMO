@@ -1184,15 +1184,33 @@ export class AppShell {
     this.wizardAreaBadge.style.whiteSpace = 'nowrap';
     this.wizardAreaBadge.style.flexShrink = '0';
     bboxRow.append(this.wizardBboxReadout, this.wizardAreaBadge);
+    const lockBar = el('div');
+    lockBar.style.display = 'flex';
+    lockBar.style.alignItems = 'center';
+    lockBar.style.justifyContent = 'space-between';
+    lockBar.style.gap = '8px';
     const lockRow = el('label', 'checkbox-row');
     lockRow.style.fontSize = '11px';
     this.wizardLockCheck = el('input');
     this.wizardLockCheck.id = 'chk-wizard-lock';
     this.wizardLockCheck.type = 'checkbox';
-    this.wizardLockCheck.checked = false;
+    this.wizardLockCheck.checked = true;
     this.wizardLockCheck.addEventListener('change', () => this.cb.onWizardChange(this.getWizardDraft()));
     lockRow.append(this.wizardLockCheck, document.createTextNode('Lock box position'));
-    sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow, lockRow);
+    const centerBtn = el('button', 'btn btn-outline', 'Center Here');
+    centerBtn.id = 'btn-wizard-center';
+    centerBtn.type = 'button';
+    centerBtn.style.padding = '3px 8px';
+    centerBtn.style.fontSize = '10px';
+    centerBtn.addEventListener('click', () => {
+      const wasLocked = this.wizardLockCheck.checked;
+      this.wizardLockCheck.checked = false;
+      this.cb.onWizardChange(this.getWizardDraft());
+      this.wizardLockCheck.checked = wasLocked;
+      if (wasLocked) this.cb.onWizardChange(this.getWizardDraft());
+    });
+    lockBar.append(lockRow, centerBtn);
+    sizeGroup.append(sizeHdr, this.wizardSizeRange, bboxRow, lockBar);
 
     const wizNameGroup = el('div', 'field-group');
     const wizNameLbl = el('label', 'field-label', 'Scenario Name');

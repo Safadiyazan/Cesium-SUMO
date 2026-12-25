@@ -599,6 +599,74 @@ def _compute_median_dt(frame_times: array) -> float:
     return (deltas[mid - 1] + deltas[mid]) * 0.5
 
 
+def extract_osm_parks(osm_path: Path, origin_lon: float, origin_lat: float, cap: int = 250) -> list[dict[str, object]]:
+    """Extract closed green-area polygons (parks, gardens, grass, woods) from an OSM XML(.gz) file."""
+    nodes: dict[str, tuple[float, float]] = {}
+    parks: list[dict[str, object]] = []
+    park_tags = {
+        ("leisure", "park"),
+        ("leisure", "garden"),
+        ("landuse", "grass"),
+        ("landuse", "forest"),
+        ("landuse", "meadow"),
+        ("landuse", "recreation_ground"),
+        ("natural", "wood"),
+    }
+    raw_fh = gzip.open(osm_path, "rb") if osm_path.suffix == ".gz" else osm_path.open("rb")
+    try:
+        way_refs: list[str] = []
+        is_park = False
+        for event, elem in ET.iterparse(raw_fh, events=("start", "end")):
+            tag = elem.tag.rsplit("}", 1)[-1]
+            if event == "start":
+                if tag == "way":
+                    way_refs = []
+                    is_park = False
+            else:
+                if tag == "node":
+                    nid = elem.attrib.get("id")
+                    lon_s = elem.attrib.get("lon")
+                    lat_s = elem.attrib.get("lat")
+                    if nid and lon_s and lat_s:
+                        try:
+                            nodes[nid] = (float(lon_s), float(lat_s))
+                        except ValueError:
+                            pass
+                    elem.clear()
+                elif tag == "nd":
+                    ref = elem.attrib.get("ref")
+                    if ref:
+                        way_refs.append(ref)
+                    elem.clear()
+                elif tag == "tag":
+                    k = elem.attrib.get("k", "")
+                    v = elem.attrib.get("v", "")
+                    if (k, v) in park_tags:
+                        is_park = True
+                    elem.clear()
+                elif tag == "way":
+                    if is_park and len(way_refs) >= 4 and len(parks) < cap:
+                        pts_flat: list[float] = []
+                        step = max(1, len(way_refs) // 32)
+                        for r in way_refs[::step]:
+                            pt = nodes.get(r)
+                            if pt is not None:
+                                dx, dy = lonlat_to_meters(pt[0], pt[1], origin_lon, origin_lat)
+                                if math.isfinite(dx) and math.isfinite(dy):
+                                    pts_flat.append(round(dx, 2))
+                                    pts_flat.append(round(dy, 2))
+                        if len(pts_flat) >= 6:
+                            parks.append({"pts": pts_flat})
+                    way_refs = []
+                    is_park = False
+                    elem.clear()
+    except Exception:
+        return parks
+    finally:
+        raw_fh.close()
+    return parks
+
+
 def convert_fcd_to_sumoviz(
     fcd_path: Path,
     net_data: Optional[NetData],
@@ -611,6 +679,7 @@ def convert_fcd_to_sumoviz(
     free_flow_speed: float,
     halting_threshold: float,
     max_records: int,
+    osm_path: Optional[Path] = None,
 ) -> tuple[bytes, dict[str, object]]:
     frame_times = _make_array("f", 4)
     frame_offsets = _make_array("I", 4)
@@ -706,7 +775,7 @@ def convert_fcd_to_sumoviz(
                     else:
                         current_time = None
             else:
-                if tag == "vehicle":
+                if tag in ("vehicle", "person"):
                     veh_id_str = elem.attrib.get("id", "")
                     if not veh_id_str:
                         skipped_rows += 1
@@ -756,8 +825,9 @@ def convert_fcd_to_sumoviz(
                     if not math.isfinite(speed) or speed < 0.0:
                         speed = 0.0
 
+                    t_attr = elem.attrib.get("type") or ("pedestrian" if tag == "person" else None)
                     frame_rows.append(
-                        (veh_id_str, raw_a, raw_b, has_ll, angle, speed, elem.attrib.get("type"))
+                        (veh_id_str, raw_a, raw_b, has_ll, angle, speed, t_attr)
                     )
                     elem.clear()
 
@@ -851,6 +921,10 @@ def convert_fcd_to_sumoviz(
             net_manifest["crosswalks"] = net_data.crosswalks
         if net_data is not None and net_data.signals:
             net_manifest["signals"] = net_data.signals
+        if osm_path is not None and osm_path.is_file() and coord_mode == "wgs84":
+            parks_out = extract_osm_parks(osm_path, origin_lon, origin_lat)
+            if parks_out:
+                net_manifest["parks"] = parks_out
         manifest["network"] = net_manifest
         flags = 1
 
@@ -935,6 +1009,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_MAX_RECORDS,
         help=f"Maximum vehicle-step records to emit at clean frame boundaries (default: {DEFAULT_MAX_RECORDS:,}).",
     )
+    p.add_argument("--osm", type=Path, default=None, help="Optional OSM XML(.gz) file to extract green areas/parks.")
     p.add_argument("--gzip", action="store_true", help="Gzip-compress output payload (auto-detected by SUMO Lens).")
     return p
 
@@ -970,6 +1045,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             free_flow_speed=args.free_flow_speed,
             halting_threshold=args.halting_threshold,
             max_records=args.max_records,
+            osm_path=args.osm,
         )
     except ValueError as exc:
         print(f"[error] {exc}", file=sys.stderr)

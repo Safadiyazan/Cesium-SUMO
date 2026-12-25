@@ -21,7 +21,15 @@ import {
   type BasemapConfig,
 } from './basemapAdapter';
 import { getVehicleClassRgb, sampleSpeedColorRgb, THEME_META } from './palettes';
-import { VEHICLE_DOT_RADIUS, VEHICLE_LENGTH_M, VEHICLE_MESHES, VEHICLE_SHADOW_MESHES } from './vehicleMeshes';
+import { loadGlbMesh } from './glbLoader';
+import {
+  VEHICLE_DOT_RADIUS,
+  VEHICLE_LENGTH_M,
+  VEHICLE_MESHES,
+  VEHICLE_SHADOW_MESHES,
+  VEHICLE_WIDTH_M,
+  type MeshGeometry,
+} from './vehicleMeshes';
 
 export type LodMode = '3d' | 'dots';
 export type NoticeLevel = 'info' | 'warning' | 'error';
@@ -155,6 +163,7 @@ export class SceneController {
   private parkPolygons: ParkDatum[] = [];
   private gridLines: GridLineDatum[] = [];
   private staticLayers: Layer[] = [];
+  private activeMeshes: Record<VehicleTypeCode, MeshGeometry> = { ...VEHICLE_MESHES };
 
   private gmapsDiv: HTMLDivElement | null = null;
   private gmapsMap: {
@@ -240,6 +249,30 @@ export class SceneController {
     const canvas = this.map.getCanvas();
     canvas.addEventListener('webglcontextlost', this.handleContextLostBound, false);
     canvas.addEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
+    void this.loadCustomGlbModels();
+  }
+
+  private async loadCustomGlbModels(): Promise<void> {
+    const entries: [VehicleTypeCode, string][] = [
+      [0, './models/car.glb'],
+      [1, './models/bus.glb'],
+      [4, './models/pedestrian.glb'],
+      [5, './models/rail.glb'],
+    ];
+    let updated = false;
+    await Promise.all(
+      entries.map(async ([code, url]) => {
+        const mesh = await loadGlbMesh(url, VEHICLE_LENGTH_M[code], VEHICLE_WIDTH_M[code]);
+        if (mesh && !this.destroyed) {
+          this.activeMeshes[code] = mesh;
+          updated = true;
+        }
+      })
+    );
+    if (updated && !this.destroyed) {
+      this.frameSeq++;
+      this.pushLayers();
+    }
   }
 
   setTheme(theme: ThemeId): void {
@@ -284,6 +317,8 @@ export class SceneController {
     if (!enabled) {
       this.gmapsEnabled = false;
       if (this.gmapsDiv) this.gmapsDiv.style.display = 'none';
+      this.containerEl.style.background = '';
+      this.containerEl.style.zIndex = '';
       this.map.setStyle(buildBasemapStyle(this.theme, this.basemapConfig));
       this.rebuildStaticLayers();
       this.pushLayers();
@@ -302,15 +337,17 @@ export class SceneController {
       this.gmapsDiv.style.zIndex = '0';
       this.gmapsDiv.style.pointerEvents = 'none';
       this.containerEl.parentElement?.insertBefore(this.gmapsDiv, this.containerEl);
-      this.containerEl.style.background = 'transparent';
     }
+    this.containerEl.style.zIndex = '1';
+    this.containerEl.style.background = 'transparent';
     this.gmapsDiv.style.display = 'block';
     const gm = (window as unknown as GoogleMapsGlobal).maps;
     if (!this.gmapsMap && gm?.Map) {
       const c = this.map.getCenter();
       this.gmapsMap = new gm.Map(this.gmapsDiv, {
         center: { lat: c.lat, lng: c.lng },
-        zoom: Math.round(this.map.getZoom() + 1),
+        zoom: this.map.getZoom() + 1,
+        isFractionalZoomEnabled: true,
         mapTypeId: this.theme === 'slate' ? 'satellite' : 'roadmap',
         disableDefaultUI: true,
         gestureHandling: 'none',
@@ -801,9 +838,9 @@ export class SceneController {
           data: this.lanePaths,
           getPath: (d) => d.path,
           getColor: meta.roadCasingRgba,
-          getWidth: (d) => d.width + 1.0,
+          getWidth: (d) => d.width + 1.2,
           widthUnits: 'meters',
-          capRounded: true,
+          capRounded: false,
           jointRounded: true,
           pickable: false,
           updateTriggers: { getColor: [this.theme] },
@@ -815,19 +852,8 @@ export class SceneController {
           getColor: meta.roadRgba,
           getWidth: (d) => d.width,
           widthUnits: 'meters',
-          capRounded: true,
+          capRounded: false,
           jointRounded: true,
-          pickable: false,
-          updateTriggers: { getColor: [this.theme] },
-        }),
-        new PathLayer<LanePathDatum>({
-          id: 'sumo-lane-dividers',
-          data: this.lanePaths,
-          getPath: (d) => d.path,
-          getColor: meta.laneDividerRgba,
-          getWidth: 0.16,
-          widthUnits: 'meters',
-          widthMinPixels: 0.6,
           pickable: false,
           updateTriggers: { getColor: [this.theme] },
         })
@@ -953,7 +979,7 @@ export class SceneController {
             id: `sumo-vehicles-${code}`,
             data: buckets[code],
             // luma.gl Geometry wraps bare Uint16Array indices at runtime; SimpleMeshLayer's TS Mesh type expects MeshAttribute
-            mesh: VEHICLE_MESHES[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
+            mesh: this.activeMeshes[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
             sizeScale: 1,
             getPosition: (d) => [d.lon, d.lat, 0.4],
             getOrientation: (d) => [0, -d.headingDeg, 0],
