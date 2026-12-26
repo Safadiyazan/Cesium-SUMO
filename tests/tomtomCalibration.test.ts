@@ -446,6 +446,7 @@ describe('trafficTheory & TomTom calibration pipeline', () => {
       const netUpperGzPath = join(dir, 'UPPER.NET.XML.GZ');
       const xxePath = join(dir, 'xxe.net.xml');
       const badSnapPath = join(dir, 'bad_snap.json');
+      const emptySnapPath = join(dir, 'empty_snap.json');
       const fcdPath = join(dir, 'test.fcd.xml');
       const snapPath = join(dir, 'snap.json');
       const outPath = join(dir, 'out.sumoviz');
@@ -456,6 +457,7 @@ describe('trafficTheory & TomTom calibration pipeline', () => {
       writeFileSync(netUpperGzPath, gzipSync(Buffer.from(netXml, 'utf-8')));
       writeFileSync(xxePath, '<?xml version="1.0"?><! DOCTYPE foo [<!ENTITY xxe "bad">]><net/>', 'utf-8');
       writeFileSync(badSnapPath, JSON.stringify({ segments: [{ roadClosure: 'false' }] }), 'utf-8');
+      writeFileSync(emptySnapPath, JSON.stringify({ schemaVersion: 1, segments: [] }), 'utf-8');
       writeFileSync(fcdPath, fcdXml, 'utf-8');
       writeFileSync(snapPath, JSON.stringify(snap), 'utf-8');
 
@@ -474,7 +476,7 @@ describe('trafficTheory & TomTom calibration pipeline', () => {
 sys.path.insert(0,'tools')
 from pathlib import Path
 from unittest import mock
-import tomtom_calibrator as tc, sumo_to_sumoviz as s2
+import tomtom_calibrator as tc, sumo_to_sumoviz as s2, sumo_osm_wizard as wiz
 assert not tc._is_finite_num(True)
 assert not tc._is_finite_num(10**400)
 assert 'SUPER_SECRET' not in tc._redact_secret('https://api.tomtom.com?key=SUPER_SECRET&x=1')
@@ -516,24 +518,16 @@ class _FakeResp:
 with mock.patch('urllib.request.urlopen', return_value=_FakeResp()):
     fr2 = tc.fetch_tomtom_corridor_flow([{'lat':47.37,'lon':8.54}], 'SECRET123')
     assert fr2['probesMatched'] == 0 and fr2['failedCount'] == 1
+# Verify wizard --require-tomtom exits 2 cleanly even when sumo is mocked (CI runners lack sumo)
+with mock.patch('shutil.which', return_value='/usr/bin/true'), mock.patch.object(
+    sys, 'argv', ['sumo_osm_wizard.py', '--net', ${JSON.stringify(netGzPath)}, '--end', '30', '--require-tomtom', '--tomtom-snapshot', ${JSON.stringify(emptySnapPath)}, '-o', ${JSON.stringify(join(dir, 'wiz.sumoviz'))}]
+):
+    assert wiz.main() == 2
+# Verify _write_sumocfg preserves tomtom_overrides.add.xml
+cfg_path = wiz._write_sumocfg(Path(${JSON.stringify(dir)}), 'osm_baseline.net.xml', ['routes_car.rou.xml'], 60, 1.0, additional_names=['vtypes.add.xml', 'tomtom_overrides.add.xml'])
+assert 'tomtom_overrides.add.xml' in cfg_path.read_text(encoding='utf-8')
 `,
       ]);
-
-      // Verify wizard --require-tomtom exits 2 cleanly on empty/invalid snapshot
-      let wizardExitCode = 0;
-      try {
-        execFileSync('python3', [
-          'tools/sumo_osm_wizard.py',
-          '--preset', 'grid',
-          '--end', '30',
-          '--require-tomtom',
-          '--tomtom-snapshot', snapPath,
-          '-o', join(dir, 'wiz.sumoviz'),
-        ], { stdio: 'pipe' });
-      } catch (err) {
-        wizardExitCode = (err as { status?: number }).status ?? 1;
-      }
-      expect(wizardExitCode).toBe(2);
 
       const srcWeights = readFileSync(`${weightsPrefix}.src.xml`, 'utf-8');
       expect(srcWeights).toContain('<edge id="e2" value="0.000"/>');
