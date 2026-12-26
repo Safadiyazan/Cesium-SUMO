@@ -1,0 +1,119 @@
+name: Calibrate Zurich Sample (TomTom)
+
+on:
+  workflow_dispatch:
+    inputs:
+      demand:
+        description: 'Demand preset'
+        required: false
+        type: choice
+        options: [light, medium, heavy]
+        default: medium
+      period:
+        description: 'Optional car insertion period override in seconds (leave empty to use demand preset)'
+        required: false
+        type: string
+        default: ''
+      end_sec:
+        description: 'Simulation duration in seconds (30..7200)'
+        required: false
+        type: string
+        default: '3600'
+      max_probes:
+        description: 'Maximum stratified TomTom probes (1..60)'
+        required: false
+        type: string
+        default: '25'
+      holdout_fraction:
+        description: 'Spatial holdout fraction for zero-leakage scoring (0..0.5)'
+        required: false
+        type: string
+        default: '0.25'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: calibrate-zurich
+  cancel-in-progress: false
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Eclipse SUMO
+        run: |
+          python3 -m pip install --quiet eclipse-sumo==1.21.0
+          SUMO_HOME="$(python3 -c 'import sumo, pathlib; print(pathlib.Path(sumo.__file__).resolve().parent)')"
+          echo "SUMO_HOME=$SUMO_HOME" >> "$GITHUB_ENV"
+          echo "$SUMO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Regenerate TomTom-calibrated Zurich A/B bundles
+        env:
+          TOMTOM_API_FREE: ${{ secrets.TOMTOM_API_FREE }}
+          DEMAND_VAL: ${{ inputs.demand || 'medium' }}
+          PERIOD_VAL: ${{ inputs.period || '' }}
+          END_VAL: ${{ inputs.end_sec || '3600' }}
+          PROBES_VAL: ${{ inputs.max_probes || '25' }}
+          HOLDOUT_VAL: ${{ inputs.holdout_fraction || '0.25' }}
+        run: |
+          if [ -z "$TOMTOM_API_FREE" ]; then
+            echo "TOMTOM_API_FREE secret is not configured; aborting." >&2
+            exit 1
+          fi
+          EXTRA_ARGS=()
+          if [ -n "$PERIOD_VAL" ]; then
+            EXTRA_ARGS+=(--period "$PERIOD_VAL")
+          fi
+          python3 tools/sumo_osm_wizard.py \
+            --bbox=8.5345,47.3720,8.5455,47.3795 \
+            --vehicles car,bus,truck,bike,pedestrian,rail \
+            --demand "$DEMAND_VAL" \
+            "${EXTRA_ARGS[@]}" \
+            --end "$END_VAL" \
+            --step-length 2.0 \
+            --warmup 60 \
+            --seed 42 \
+            --free-flow-speed 13.89 \
+            --name "Zurich, Switzerland — 1h Peak (Real OSM)" \
+            --ab-compare \
+            --calibrate-tomtom \
+            --require-tomtom \
+            --tomtom-max-probes "$PROBES_VAL" \
+            --holdout-fraction "$HOLDOUT_VAL" \
+            --eval-baseline \
+            --gzip \
+            -o public/samples/zurich.sumoviz
+
+      - name: Verify TypeScript and tests
+        run: npm run typecheck && npm test
+
+      - name: Commit updated bundles if changed
+        run: |
+          if git diff --quiet public/samples/zurich-baseline.sumoviz public/samples/zurich-intervention.sumoviz; then
+            echo "No bundle changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/samples/zurich-baseline.sumoviz public/samples/zurich-intervention.sumoviz
+          git commit -m "chore(samples): refresh TomTom-calibrated Zurich A/B bundles"
+          git push

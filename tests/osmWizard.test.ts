@@ -99,6 +99,8 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     }
     expect(hasPed).toBe(true);
     expect(hasRail).toBe(true);
+    expect(base.manifest.network?.lanes.some((l) => typeof l.simSpeedMps === 'number' && l.simSpeedMps >= 0 && (l.simSampleCount ?? 0) >= 3)).toBe(true);
+    expect(intv.manifest.network?.lanes.some((l) => typeof l.simSpeedMps === 'number' && l.simSpeedMps >= 0 && (l.simSampleCount ?? 0) >= 3)).toBe(true);
     expect(base.frameCount).toBe(1800);
     expect(intv.frameCount).toBe(1800);
 
