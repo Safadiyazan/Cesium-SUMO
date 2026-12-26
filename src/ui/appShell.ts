@@ -1,7 +1,9 @@
 import type {
   BasemapProvider,
+  CalibrationSummary,
   CameraPreset,
   ColorMode,
+  RoadColorMode,
   ScenarioDelta,
   ScenarioKpis,
   ThemeId,
@@ -14,7 +16,15 @@ import {
   computeBboxAreaKm2,
   formatBboxParam,
 } from '../core/osmWizard';
-import { getSpeedRampHex } from '../render/palettes';
+import {
+  getCalibrationRampHex,
+  getClosureRoadRgba,
+  getNoDataRoadRgba,
+  getRoadSpeedRampHex,
+  getSpeedRampHex,
+} from '../render/palettes';
+import { DEFAULT_MIN_CONFIDENCE } from '../core/trafficTheory';
+import type { LaneInspectInfo } from '../render/sceneController';
 import type { BasemapConfig } from '../render/basemapAdapter';
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -64,7 +74,9 @@ export interface AppShellCallbacks {
   onSelectVariant: (variant: 'baseline' | 'intervention') => void;
   onThemeChange: (theme: ThemeId) => void;
   onSelectMapLayer: (layer: MapLayerId) => void;
-  onToggleTomTomTraffic: (enabled: boolean) => void;
+  onRoadColorModeChange: (mode: RoadColorMode) => void;
+  onFetchLiveTomTom: () => void;
+  onOpenHeavyRuns: () => void;
   onSelectDimension: (dim: '3d' | '2d') => void;
   onToggleFollow: () => void;
   onTogglePlay: () => void;
@@ -141,10 +153,12 @@ export class AppShell {
 
   private readonly dimBtns: Map<'3d' | '2d', HTMLButtonElement> = new Map();
   private readonly mapLayerBtns: Map<MapLayerId, HTMLButtonElement> = new Map();
-  private readonly tomtomBtn: HTMLButtonElement;
   private activeMapLayer: MapLayerId = 'paper';
   private gmapsActive = false;
-  private tomtomActive = false;
+  private activeRoadColorMode: RoadColorMode = 'neutral';
+  private roadLegendHasData = true;
+  private roadLegendStatusText: string | null = null;
+  private activeColorMode: ColorMode = 'speed';
   private readonly playBtn: HTMLButtonElement;
   private readonly scrubber: HTMLInputElement;
   private readonly scrubberStart: HTMLSpanElement;
@@ -153,6 +167,7 @@ export class AppShell {
   private readonly speedSelect: HTMLSelectElement;
   private readonly btnColorSpeed: HTMLButtonElement;
   private readonly btnColorType: HTMLButtonElement;
+  private readonly roadColorSelect: HTMLSelectElement;
   private readonly presetBtns: Map<CameraPreset, HTMLButtonElement> = new Map();
   private readonly followBtn: HTMLButtonElement;
 
@@ -160,7 +175,18 @@ export class AppShell {
   private readonly legendSpeedBar: HTMLDivElement;
   private readonly legendSpeedRow: HTMLDivElement;
   private readonly legendTypeRow: HTMLDivElement;
+  private readonly legendCalRow: HTMLDivElement;
+  private readonly legendCalBarWrap: HTMLDivElement;
+  private readonly legendCalBar: HTMLDivElement;
+  private readonly legendCalTick: HTMLDivElement;
+  private readonly legendCalLeft: HTMLSpanElement;
+  private readonly legendCalRight: HTMLSpanElement;
+  private readonly legendCalClosureSwatch: HTMLSpanElement;
+  private readonly legendCalClosureLbl: HTMLSpanElement;
+  private readonly legendCalNoDataSwatch: HTMLSpanElement;
+  private readonly legendCalNote: HTMLSpanElement;
   private readonly attributionPill: HTMLDivElement;
+  private readonly laneTooltip: HTMLDivElement;
 
   private readonly liveKpiStrip: HTMLButtonElement;
   private readonly liveKpiText: HTMLSpanElement;
@@ -184,7 +210,19 @@ export class AppShell {
   private readonly diagLod: HTMLSpanElement;
   private readonly diagFrameMs: HTMLSpanElement;
   private readonly diagTeleports: HTMLSpanElement;
-  private readonly diagLiveFlow: HTMLSpanElement;
+  private readonly calDl: HTMLDListElement;
+  private readonly calSource: HTMLElement;
+  private readonly calCoverage: HTMLElement;
+  private readonly calRmseMape: HTMLElement;
+  private readonly calP50P90: HTMLElement;
+  private readonly calBias: HTMLElement;
+  private readonly calMeanSpeed: HTMLElement;
+  private readonly calConfidence: HTMLElement;
+  private readonly calRegime: HTMLElement;
+  private readonly calStatusNote: HTMLDivElement;
+  private readonly calFetchBtn: HTMLButtonElement;
+  private readonly calRetryBtn: HTMLButtonElement;
+  private readonly calGuideBtn: HTMLButtonElement;
 
   private readonly loadModal: HTMLDivElement;
   private readonly loadTabBtns: Map<string, HTMLButtonElement> = new Map();
@@ -379,12 +417,48 @@ export class AppShell {
     this.legendSpeedRow.style.gap = '7px';
     const lblStop = el('span', 'mono', '0');
     this.legendSpeedBar = el('div', 'speed-gradient-bar');
+    this.legendSpeedBar.setAttribute('role', 'img');
+    this.legendSpeedBar.setAttribute('aria-label', 'Speed scale from halted (0) to free-flow');
     const lblFree = el('span', 'mono', 'Free-flow');
     this.legendSpeedRow.append(lblStop, this.legendSpeedBar, lblFree);
 
     this.legendTypeRow = el('div', 'class-dots');
     this.legendTypeRow.style.display = 'none';
-    this.legendStrip.append(this.legendSpeedRow, this.legendTypeRow);
+
+    this.legendCalRow = el('div');
+    this.legendCalRow.style.display = 'none';
+    this.legendCalRow.style.alignItems = 'center';
+    this.legendCalRow.style.gap = '7px';
+    this.legendCalRow.style.flexWrap = 'wrap';
+    this.legendCalLeft = el('span', 'mono', 'Sim Slower (-15)');
+    this.legendCalBarWrap = el('div', 'cal-bar-wrap');
+    this.legendCalBar = el('div', 'speed-gradient-bar');
+    this.legendCalBar.setAttribute('role', 'img');
+    this.legendCalBar.setAttribute('aria-label', 'Road speed and calibration legend bar');
+    this.legendCalTick = el('div', 'cal-bar-tick');
+    this.legendCalBarWrap.append(this.legendCalBar, this.legendCalTick);
+    this.legendCalRight = el('span', 'mono', 'Sim Faster (+15)');
+    this.legendCalClosureSwatch = el('span', 'swatch-sq');
+    this.legendCalClosureLbl = el('span', 'mono', 'Closed');
+    this.legendCalNoDataSwatch = el('span', 'swatch-sq');
+    this.legendCalNote = el('span', 'mono', 'No data (<50%)');
+    this.legendCalNote.style.color = 'var(--text-secondary)';
+    this.legendCalRow.append(
+      this.legendCalLeft,
+      this.legendCalBarWrap,
+      this.legendCalRight,
+      this.legendCalClosureSwatch,
+      this.legendCalClosureLbl,
+      this.legendCalNoDataSwatch,
+      this.legendCalNote
+    );
+
+    this.legendStrip.append(this.legendSpeedRow, this.legendTypeRow, this.legendCalRow);
+
+    this.laneTooltip = el('div', 'lane-tooltip float-surface mono');
+    this.laneTooltip.id = 'lane-provenance-tooltip';
+    this.laneTooltip.setAttribute('role', 'tooltip');
+    this.laneTooltip.hidden = true;
 
     // Compact Attribution Pill
     this.attributionPill = el('div', 'attribution-pill float-surface');
@@ -472,7 +546,7 @@ export class AppShell {
       colorGroup
     );
 
-    // Bottom-Right 3-Group View & Camera Widget Stack
+    // Bottom-Right Spatial Layers, View & Camera Widget Stack
     const geControls = el('div', 'ge-controls');
     const stylePillBtn = (btn: HTMLButtonElement) => {
       btn.style.width = 'auto';
@@ -481,6 +555,27 @@ export class AppShell {
       btn.style.fontWeight = '600';
       btn.style.whiteSpace = 'nowrap';
     };
+
+    // Road segment coloring pill (co-located with spatial map layers)
+    const roadPill = el('div', 'ge-pill float-surface');
+    this.roadColorSelect = el('select', 'ge-select');
+    this.roadColorSelect.id = 'select-road-color';
+    this.roadColorSelect.setAttribute('aria-label', 'Road segment coloring');
+    for (const [val, label] of [
+      ['neutral', 'Roads: Asphalt'],
+      ['sim-speed', 'Roads: Sim Flow'],
+      ['tomtom-speed', 'Roads: TomTom'],
+      ['calibration-error', 'Roads: Sim−Obs'],
+    ] as [RoadColorMode, string][]) {
+      const opt = el('option', undefined, label);
+      opt.value = val;
+      if (val === 'neutral') opt.selected = true;
+      this.roadColorSelect.appendChild(opt);
+    }
+    this.roadColorSelect.addEventListener('change', () => {
+      this.cb.onRoadColorModeChange(this.roadColorSelect.value as RoadColorMode);
+    });
+    roadPill.appendChild(this.roadColorSelect);
 
     // 1. Dimension pill (3D | 2D)
     const dimPill = el('div', 'ge-pill float-surface');
@@ -502,7 +597,7 @@ export class AppShell {
       dimPill.appendChild(b);
     }
 
-    // 2. Map Layer pill (Paper | Slate | Blueprint | GMaps | Sat)
+    // 2. Map Layer pill (Paper | Slate | Blueprint | Google | Sat)
     const stylePill = el('div', 'ge-pill float-surface');
     stylePill.setAttribute('role', 'group');
     stylePill.setAttribute('aria-label', 'Map layer');
@@ -510,7 +605,7 @@ export class AppShell {
       ['paper', 'btn-theme-paper', 'Paper', 'Paper 3D (light)'],
       ['slate', 'btn-theme-slate', 'Slate', 'Slate 3D (dark)'],
       ['blueprint', 'btn-theme-blueprint', 'Blueprint', 'Blueprint 3D (offline)'],
-      ['gmaps', 'btn-layer-gmaps', 'GMaps', 'Google Maps (2D)'],
+      ['gmaps', 'btn-layer-gmaps', 'Google', 'Google Maps (2D)'],
       ['satellite', 'btn-layer-satellite', 'Sat', 'Google Satellite (2D)'],
     ] as [MapLayerId, string, string, string][]) {
       const b = el('button', 'ge-btn', label);
@@ -524,16 +619,6 @@ export class AppShell {
       this.mapLayerBtns.set(layer, b);
       stylePill.appendChild(b);
     }
-
-    this.tomtomBtn = el('button', 'ge-btn', 'Live');
-    this.tomtomBtn.id = 'btn-layer-tomtom';
-    this.tomtomBtn.type = 'button';
-    this.tomtomBtn.title = 'Toggle real-world TomTom live traffic flow';
-    this.tomtomBtn.setAttribute('aria-label', 'Toggle real-world TomTom live traffic flow');
-    this.tomtomBtn.setAttribute('aria-pressed', 'false');
-    stylePillBtn(this.tomtomBtn);
-    this.tomtomBtn.addEventListener('click', () => this.cb.onToggleTomTomTraffic(!this.tomtomActive));
-    stylePill.appendChild(this.tomtomBtn);
 
     // 3. Camera pill (Street | Orbit | Follow | Reset)
     const camPill = el('div', 'ge-pill float-surface');
@@ -579,7 +664,7 @@ export class AppShell {
 
     camPill.append(streetBtn, orbitBtn, this.followBtn, resetCamBtn);
 
-    geControls.append(dimPill, stylePill, camPill);
+    geControls.append(roadPill, dimPill, stylePill, camPill);
 
     // Collapsible Right KPI Details Drawer (opened by clicking live KPI pill or pressing I)
     this.inspectorDrawer = el('aside', 'inspector-drawer float-surface');
@@ -658,6 +743,53 @@ export class AppShell {
     this.compareGuardrails.style.gap = '3px';
     this.compareSection.append(cmpTable, this.compareGuardrails);
 
+    const calSection = el('div');
+    calSection.appendChild(el('h3', 'section-label', 'Calibration (TomTom vs. SUMO)'));
+    this.calDl = el('dl', 'cal-dl mono');
+    const makeCalRow = (k: string) => {
+      const row = el('div', 'cal-dl-row');
+      row.appendChild(el('dt', undefined, k));
+      const v = el('dd', undefined, '—');
+      row.appendChild(v);
+      this.calDl.appendChild(row);
+      return v;
+    };
+    this.calSource = makeCalRow('Source / Split');
+    this.calCoverage = makeCalRow('Coverage');
+    this.calRmseMape = makeCalRow('RMSE / WAPE');
+    this.calP50P90 = makeCalRow('P50 / P90 Err');
+    this.calBias = makeCalRow('Bias (P50)');
+    this.calMeanSpeed = makeCalRow('Mean Obs / Sim');
+    this.calConfidence = makeCalRow('Confidence');
+    this.calRegime = makeCalRow('Regimes / Drift');
+
+    this.calStatusNote = el('div', 'kpi-sub mono', 'Hover or click a colored road lane for per-segment provenance.');
+    this.calStatusNote.setAttribute('aria-live', 'polite');
+    this.calStatusNote.style.marginTop = '5px';
+
+    const calActions = el('div', 'cal-actions');
+    this.calFetchBtn = el('button', 'btn btn-outline', 'Query TomTom API (≤16)');
+    this.calFetchBtn.id = 'btn-cal-fetch-live';
+    this.calFetchBtn.type = 'button';
+    this.calFetchBtn.title = 'Requests up to 16 corridor flow segments from TomTom API';
+    this.calFetchBtn.hidden = true;
+    this.calFetchBtn.addEventListener('click', () => this.cb.onFetchLiveTomTom());
+
+    this.calRetryBtn = el('button', 'btn btn-outline', 'Retry');
+    this.calRetryBtn.id = 'btn-cal-retry';
+    this.calRetryBtn.type = 'button';
+    this.calRetryBtn.hidden = true;
+    this.calRetryBtn.addEventListener('click', () => this.cb.onFetchLiveTomTom());
+
+    this.calGuideBtn = el('button', 'btn btn-outline', 'Calibration Guide');
+    this.calGuideBtn.id = 'btn-cal-guide';
+    this.calGuideBtn.type = 'button';
+    this.calGuideBtn.hidden = true;
+    this.calGuideBtn.addEventListener('click', () => this.cb.onOpenHeavyRuns());
+
+    calActions.append(this.calFetchBtn, this.calRetryBtn, this.calGuideBtn);
+    calSection.append(this.calDl, this.calStatusNote, calActions);
+
     const diagSection = el('div');
     diagSection.appendChild(el('h3', 'section-label', 'Diagnostics'));
     const makeDiagRow = (k: string) => {
@@ -672,9 +804,8 @@ export class AppShell {
     this.diagLod = makeDiagRow('LOD');
     this.diagFrameMs = makeDiagRow('P95 Frame');
     this.diagTeleports = makeDiagRow('Teleports');
-    this.diagLiveFlow = makeDiagRow('Live Flow (TomTom)');
 
-    drawerBody.append(this.provenanceBadge, kpiGrid, haltGroup, this.compareSection, diagSection);
+    drawerBody.append(this.provenanceBadge, kpiGrid, haltGroup, this.compareSection, calSection, diagSection);
     this.inspectorDrawer.append(drawerHeader, drawerBody);
 
     // Build Load Data Modal
@@ -693,7 +824,7 @@ export class AppShell {
     const loadTitleGrp = el('div', 'modal-title-group');
     loadTitleGrp.append(
       el('h2', 'modal-title', 'Load Simulation Data'),
-      el('span', 'trust-badge', '100% Local · Zero Upload')
+      el('span', 'trust-badge', 'Sim Files Local · Zero Upload')
     );
     const loadClose = el('button', 'btn btn-icon', '×');
     loadClose.type = 'button';
@@ -729,7 +860,11 @@ export class AppShell {
     dropzone.append(
       makeSvg(24, ['M12 16V4', 'm7 9 5-5 5 5', 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'], 1.7),
       el('p', 'dropzone-title', 'Drop 1–2 .sumoviz or .net.xml + .fcd.xml'),
-      el('p', 'dropzone-hint', '100% local in browser memory.')
+      el(
+        'p',
+        'dropzone-hint',
+        'Simulation files stay local in browser memory (map tiles & optional TomTom queries use viewport coordinates).'
+      )
     );
     this.fileInput = el('input');
     this.fileInput.type = 'file';
@@ -860,7 +995,7 @@ export class AppShell {
     tabFiles.append(dropzone, slotsGrid, armActions, this.progressBox, this.loadErrorBox, demoHeader, demoGrid);
     this.loadTabPanels.set('files', tabFiles);
 
-    // Tab 2: Heavy Runs (Local CLI for NDA + Google Colab)
+    // Tab 2: Heavy Runs (Local CLI for NDA + Google Colab + TomTom Calibration)
     const tabHeavy = el('div');
     tabHeavy.style.display = 'none';
     tabHeavy.style.flexDirection = 'column';
@@ -876,6 +1011,20 @@ export class AppShell {
         this.showNotice('Copied local CLI command to clipboard.');
       } catch {
         this.showNotice('Select and copy the CLI command manually.');
+      }
+    });
+
+    const calCmd =
+      'TOMTOM_API_FREE=<key> python3 tools/sumo_osm_wizard.py --bbox=8.5345,47.3720,8.5455,47.3795 --ab-compare --calibrate-tomtom --eval-baseline --gzip -o zurich.sumoviz';
+    const calCode = el('div', 'code-block', calCmd);
+    const copyCalBtn = el('button', 'btn btn-outline', 'Copy Calibration Command');
+    copyCalBtn.type = 'button';
+    copyCalBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(calCmd);
+        this.showNotice('Copied TomTom calibration command to clipboard.');
+      } catch {
+        this.showNotice('Select and copy the calibration command manually.');
       }
     });
 
@@ -901,7 +1050,15 @@ export class AppShell {
         'dropzone-hint',
         'No local SUMO installed? Run heavy simulations and TraCI A/B sweeps inside Colab, then download baseline.sumoviz and intervention.sumoviz to inspect and record here.'
       ),
-      colabLink
+      colabLink,
+      el('h3', 'section-label', 'Option C — TomTom Traffic Calibration (CLI & GitHub Actions)'),
+      el(
+        'p',
+        'dropzone-hint',
+        'Fit demand weights, speed overrides, and closures on a spatial training split and score on held-out lanes. Or trigger the "Calibrate Zurich Sample (TomTom)" GitHub Action (calibrate-zurich.yml) using secrets.TOMTOM_API_FREE.'
+      ),
+      calCode,
+      copyCalBtn
     );
     this.loadTabPanels.set('heavy', tabHeavy);
 
@@ -1429,6 +1586,7 @@ export class AppShell {
       this.exportModal,
       this.windowDropOverlay,
       this.webglFallback,
+      this.laneTooltip,
       this.liveRegion
     );
 
@@ -1451,6 +1609,11 @@ export class AppShell {
   private syncThemeLegend(theme: ThemeId): void {
     const stops = getSpeedRampHex(theme);
     this.legendSpeedBar.style.background = `linear-gradient(90deg, ${stops[0]} 0%, ${stops[1]} 40%, ${stops[2]} 75%, ${stops[3]} 100%)`;
+
+    const nd = getNoDataRoadRgba(theme);
+    this.legendCalNoDataSwatch.style.background = `rgba(${nd[0]}, ${nd[1]}, ${nd[2]}, 1)`;
+    const cl = getClosureRoadRgba(theme);
+    this.legendCalClosureSwatch.style.background = `rgba(${cl[0]}, ${cl[1]}, ${cl[2]}, 1)`;
 
     while (this.legendTypeRow.firstChild) this.legendTypeRow.removeChild(this.legendTypeRow.firstChild);
     const items: [string, string][] =
@@ -1477,6 +1640,88 @@ export class AppShell {
       sw.style.background = hex;
       span.append(sw, document.createTextNode(name));
       this.legendTypeRow.appendChild(span);
+    }
+    this.syncLegendRows();
+  }
+
+  private syncLegendRows(): void {
+    const mode = this.activeRoadColorMode;
+    if (mode === 'neutral') {
+      this.legendCalRow.style.display = 'none';
+      this.legendSpeedRow.style.display = this.activeColorMode === 'speed' ? 'inline-flex' : 'none';
+      this.legendTypeRow.style.display = this.activeColorMode === 'type' ? 'inline-flex' : 'none';
+      return;
+    }
+
+    this.legendSpeedRow.style.display = 'none';
+    this.legendTypeRow.style.display = 'none';
+    this.legendCalRow.style.display = 'inline-flex';
+
+    if (this.roadLegendStatusText) {
+      this.legendCalLeft.textContent = this.roadLegendStatusText;
+      this.legendCalBarWrap.style.display = 'none';
+      this.legendCalRight.style.display = 'none';
+      this.legendCalClosureSwatch.style.display = 'none';
+      this.legendCalClosureLbl.style.display = 'none';
+      this.legendCalNoDataSwatch.style.display = 'none';
+      this.legendCalNote.style.display = 'none';
+      return;
+    }
+
+    if (!this.roadLegendHasData) {
+      this.legendCalLeft.textContent =
+        mode === 'sim-speed'
+          ? 'No per-lane simulated speeds in bundle — showing asphalt'
+          : 'No TomTom data loaded — showing asphalt';
+      this.legendCalBarWrap.style.display = 'none';
+      this.legendCalRight.style.display = 'none';
+      this.legendCalClosureSwatch.style.display = 'none';
+      this.legendCalClosureLbl.style.display = 'none';
+      this.legendCalNoDataSwatch.style.display = 'inline-block';
+      this.legendCalNote.style.display = 'inline';
+      this.legendCalNote.textContent = 'No data';
+      return;
+    }
+
+    this.legendCalBarWrap.style.display = 'inline-flex';
+    this.legendCalRight.style.display = 'inline';
+    this.legendCalNoDataSwatch.style.display = 'inline-block';
+    this.legendCalNote.style.display = 'inline';
+
+    if (mode === 'calibration-error') {
+      const calStops = getCalibrationRampHex(this.currentTheme);
+      this.legendCalBar.style.background = `linear-gradient(90deg, ${calStops[0]} 0%, ${calStops[1]} 50%, ${calStops[2]} 100%)`;
+      this.legendCalBar.setAttribute(
+        'aria-label',
+        'Diverging calibration error scale: -15 km/h simulation slower, 0 exact match, +15 km/h simulation faster'
+      );
+      this.legendCalTick.style.display = 'block';
+      this.legendCalLeft.textContent = 'Sim Slower (-15)';
+      this.legendCalRight.textContent = 'Sim Faster (+15)';
+      this.legendCalClosureSwatch.style.display = 'none';
+      this.legendCalClosureLbl.style.display = 'none';
+      this.legendCalNote.textContent = 'No data (<50%)';
+      return;
+    }
+
+    const rStops = getRoadSpeedRampHex(this.currentTheme);
+    this.legendCalBar.style.background = `linear-gradient(90deg, ${rStops[0]} 0%, ${rStops[1]} 40%, ${rStops[2]} 75%, ${rStops[3]} 100%)`;
+    this.legendCalTick.style.display = 'none';
+
+    if (mode === 'sim-speed') {
+      this.legendCalBar.setAttribute('aria-label', 'Simulated road speed ratio from congested (0) to free-flow');
+      this.legendCalLeft.textContent = 'Road Sim: 0';
+      this.legendCalRight.textContent = 'Free-flow';
+      this.legendCalClosureSwatch.style.display = 'none';
+      this.legendCalClosureLbl.style.display = 'none';
+      this.legendCalNote.textContent = 'No data';
+    } else {
+      this.legendCalBar.setAttribute('aria-label', 'Observed TomTom road speed ratio from congested (0) to free-flow');
+      this.legendCalLeft.textContent = 'TomTom: 0';
+      this.legendCalRight.textContent = 'Free-flow';
+      this.legendCalClosureSwatch.style.display = 'inline-block';
+      this.legendCalClosureLbl.style.display = 'inline';
+      this.legendCalNote.textContent = 'No data (<50%)';
     }
   }
 
@@ -1521,20 +1766,149 @@ export class AppShell {
     }
   }
 
-  setTomTomActive(active: boolean): void {
-    this.tomtomActive = active;
-    this.tomtomBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  setRoadColorMode(mode: RoadColorMode, hasData = true): void {
+    this.activeRoadColorMode = mode;
+    this.roadLegendHasData = hasData;
+    this.roadLegendStatusText = null;
+    this.roadColorSelect.value = mode;
+    this.syncLegendRows();
   }
 
-  setLiveFlowReadout(text: string): void {
-    this.diagLiveFlow.textContent = text;
+  setCalibrationLoading(loading: boolean, message?: string): void {
+    this.roadColorSelect.setAttribute('aria-busy', loading ? 'true' : 'false');
+    this.calDl.classList.toggle('cal-dimmed', loading);
+    this.calFetchBtn.disabled = loading;
+    this.calRetryBtn.disabled = loading;
+    this.roadLegendStatusText = loading ? (message ?? 'Fetching TomTom corridor…') : null;
+    if (loading && message) {
+      this.calStatusNote.textContent = message;
+    }
+    this.syncLegendRows();
+  }
+
+  setCalibrationActions(opts: { showFetchLive: boolean; showRetry: boolean; showGuide: boolean }): void {
+    this.calFetchBtn.hidden = !opts.showFetchLive;
+    this.calRetryBtn.hidden = !opts.showRetry;
+    this.calGuideBtn.hidden = !opts.showGuide;
+  }
+
+  setCalibrationSummary(summary: CalibrationSummary | null, statusNote?: string): void {
+    if (!summary) {
+      this.calSource.textContent = '—';
+      this.calCoverage.textContent = '—';
+      this.calRmseMape.textContent = '—';
+      this.calP50P90.textContent = '—';
+      this.calBias.textContent = '—';
+      this.calMeanSpeed.textContent = '—';
+      this.calConfidence.textContent = '—';
+      this.calRegime.textContent = '—';
+      this.calStatusNote.textContent =
+        statusNote ?? 'Hover or click a colored road lane for per-segment provenance.';
+      return;
+    }
+    const splitTag = summary.split ? ` · ${summary.split}` : '';
+    this.calSource.textContent = `${summary.source}${splitTag} (${summary.probesMatched}/${summary.probesRequested})`;
+    const covDenom = summary.motorizedLanes ?? summary.totalLanes;
+    this.calCoverage.textContent = `${summary.matchedLanes}/${covDenom} (${summary.coveragePct.toFixed(1)}%)`;
+
+    if (summary.matchedLanes === 0) {
+      this.calRmseMape.textContent = '—';
+      this.calP50P90.textContent = '—';
+      this.calBias.textContent = '—';
+      this.calMeanSpeed.textContent = '—';
+      this.calConfidence.textContent = '—';
+      this.calRegime.textContent = '—';
+    } else {
+      const ciStr =
+        typeof summary.rmseCi95LowKmh === 'number' &&
+        typeof summary.rmseCi95HighKmh === 'number' &&
+        summary.rmseCi95HighKmh > summary.rmseCi95LowKmh
+          ? ` [${summary.rmseCi95LowKmh.toFixed(1)}–${summary.rmseCi95HighKmh.toFixed(1)}]`
+          : '';
+      const errPctStr =
+        typeof summary.wapePct === 'number'
+          ? `${summary.wapePct.toFixed(1)}% WAPE`
+          : `${summary.mapePct.toFixed(1)}% MAPE${typeof summary.mapeLanes === 'number' ? ` (n=${summary.mapeLanes})` : ''}`;
+      this.calRmseMape.textContent = `${summary.rmseKmh.toFixed(1)}${ciStr} km/h · ${errPctStr}`;
+      this.calP50P90.textContent = `${summary.p50ErrKmh.toFixed(1)} / ${summary.p90ErrKmh.toFixed(1)} km/h`;
+      const seStr =
+        typeof summary.maeSeKmh === 'number' && summary.maeSeKmh > 0
+          ? ` (±${summary.maeSeKmh.toFixed(1)} SE)`
+          : '';
+      this.calBias.textContent =
+        typeof summary.biasP50Kmh === 'number'
+          ? `${summary.biasP50Kmh >= 0 ? '+' : ''}${summary.biasP50Kmh.toFixed(1)} km/h${seStr}`
+          : '—';
+      this.calMeanSpeed.textContent = `${summary.meanObsKmh.toFixed(1)} / ${summary.meanSimKmh.toFixed(1)} km/h`;
+      this.calConfidence.textContent = `${Math.round(summary.meanConfidence * 100)}%`;
+
+      const regParts: string[] = [];
+      if (summary.byRegime) {
+        if (summary.byRegime.free_flow.count > 0) regParts.push(`FF ${summary.byRegime.free_flow.count}`);
+        if (summary.byRegime.transition.count > 0) regParts.push(`Tr ${summary.byRegime.transition.count}`);
+        if (summary.byRegime.congested.count > 0) regParts.push(`Cg ${summary.byRegime.congested.count}`);
+        if (summary.byRegime.unknown && summary.byRegime.unknown.count > 0) {
+          regParts.push(`Unk ${summary.byRegime.unknown.count}`);
+        }
+      }
+      const driftVal =
+        typeof summary.halfRunAbsDriftKmh === 'number'
+          ? `|Δ| ${summary.halfRunAbsDriftKmh.toFixed(1)} km/h`
+          : typeof summary.halfRunDriftKmh === 'number'
+            ? `Δ ${summary.halfRunDriftKmh >= 0 ? '+' : ''}${summary.halfRunDriftKmh.toFixed(1)} km/h`
+            : '';
+      this.calRegime.textContent = [regParts.join(' · '), driftVal].filter(Boolean).join(' · ') || '—';
+    }
+    const seedNote = summary.singleSeedWarning ? ' · 1 seed' : '';
+    this.calStatusNote.textContent = `${statusNote ?? `Captured ${summary.capturedAt}`}${seedNote}`;
+  }
+
+  setLaneTooltip(info: LaneInspectInfo | null): void {
+    if (!info) {
+      this.laneTooltip.hidden = true;
+      return;
+    }
+    while (this.laneTooltip.firstChild) this.laneTooltip.removeChild(this.laneTooltip.firstChild);
+    const title = el('div', undefined, `Lane ${info.id}`);
+    title.style.fontWeight = '700';
+    this.laneTooltip.appendChild(title);
+
+    const simTxt =
+      typeof info.simSpeedMps === 'number'
+        ? `Sim: ${(info.simSpeedMps * 3.6).toFixed(1)} km/h${info.simSampleCount ? ` (n=${info.simSampleCount})` : ''}`
+        : 'Sim: No motorized samples';
+    this.laneTooltip.appendChild(el('div', undefined, simTxt));
+
+    const validObs =
+      typeof info.obsSpeedMps === 'number' &&
+      typeof info.obsConfidence === 'number' &&
+      Number.isFinite(info.obsConfidence) &&
+      info.obsConfidence >= DEFAULT_MIN_CONFIDENCE;
+    if (validObs) {
+      const obsKmh = (info.obsSpeedMps as number) * 3.6;
+      const confPct = Math.round((info.obsConfidence as number) * 100);
+      const clsTag = info.obsClosure ? ' · CLOSED' : '';
+      this.laneTooltip.appendChild(el('div', undefined, `TomTom: ${obsKmh.toFixed(1)} km/h (${confPct}% conf)${clsTag}`));
+      if (typeof info.simSpeedMps === 'number') {
+        const d = (info.simSpeedMps - (info.obsSpeedMps as number)) * 3.6;
+        this.laneTooltip.appendChild(el('div', undefined, `Sim − Obs: ${d >= 0 ? '+' : ''}${d.toFixed(1)} km/h`));
+      }
+    } else if (info.roadColorMode !== 'sim-speed') {
+      this.laneTooltip.appendChild(el('div', undefined, 'TomTom: No data (unmatched or <50% conf)'));
+    }
+
+    const left = Math.min(window.innerWidth - 276, Math.max(12, info.x + 14));
+    const top = Math.min(window.innerHeight - 96, Math.max(12, info.y + 14));
+    this.laneTooltip.style.left = `${left}px`;
+    this.laneTooltip.style.top = `${top}px`;
+    this.laneTooltip.hidden = false;
   }
 
   setColorMode(mode: ColorMode): void {
+    this.activeColorMode = mode;
     this.btnColorSpeed.setAttribute('aria-pressed', mode === 'speed' ? 'true' : 'false');
     this.btnColorType.setAttribute('aria-pressed', mode === 'type' ? 'true' : 'false');
-    this.legendSpeedRow.style.display = mode === 'speed' ? 'inline-flex' : 'none';
-    this.legendTypeRow.style.display = mode === 'type' ? 'inline-flex' : 'none';
+    this.syncLegendRows();
   }
 
   setCameraPresetActive(preset: CameraPreset): void {

@@ -13,17 +13,17 @@ export interface DeltaRamp {
 export const DELTA_RAMP: DeltaRamp = {
   faster: '#0072B2',
   neutral: '#8C96A5',
-  slower: '#D55E00',
+  slower: '#B44B00',
 };
 
 /** Speed-ratio stops (v / v_ff) shared across all theme ramps. */
 export const SPEED_RAMP_STOPS = [0, 0.4, 0.75, 1] as const;
 
 const SPEED_RAMP_HEX: Record<ThemeId, readonly [string, string, string, string]> = {
-  // Deep Red (congestion) -> Amber -> Deep Green (flow/oxygen) -> Deep Blue (free-flow)
-  paper: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
-  blueprint: ['#A50E0E', '#B06000', '#137333', '#174EA6'],
-  slate: ['#F28B82', '#FDD663', '#81C995', '#8AB4F8'],
+  // CVD-safe sequential-diverging flow scale: vermilion -> amber -> bluish-green -> blue
+  paper: ['#B44B00', '#D97706', '#009E73', '#0072B2'],
+  blueprint: ['#B44B00', '#D97706', '#009E73', '#0072B2'],
+  slate: ['#F08C4B', '#F5C451', '#45C4A0', '#56B4E9'],
 };
 
 const VEHICLE_CLASS_HEX: Record<ThemeId, Record<VehicleTypeCode, string>> = {
@@ -237,4 +237,109 @@ export function sampleSpeedColorRgb(ratio: number, theme: ThemeId): [number, num
 export function getVehicleClassRgb(vType: VehicleTypeCode, theme: ThemeId): [number, number, number] {
   const c = VEHICLE_CLASS_RGB[theme][vType] ?? VEHICLE_CLASS_RGB[theme][0];
   return [c[0], c[1], c[2]];
+}
+
+const ROAD_SPEED_RAMP_HEX: Record<ThemeId, readonly [string, string, string, string]> = {
+  // CVD-safe sequential-diverging flow scale: vermilion -> amber -> bluish-green -> blue
+  paper: ['#B44B00', '#D97706', '#009E73', '#0072B2'],
+  blueprint: ['#B44B00', '#D97706', '#009E73', '#0072B2'],
+  slate: ['#F08C4B', '#F5C451', '#45C4A0', '#56B4E9'],
+};
+
+const ROAD_SPEED_RAMP_RGB: Record<ThemeId, readonly [RgbTuple, RgbTuple, RgbTuple, RgbTuple]> = {
+  paper: [
+    hexToRgb(ROAD_SPEED_RAMP_HEX.paper[0]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.paper[1]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.paper[2]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.paper[3]),
+  ],
+  blueprint: [
+    hexToRgb(ROAD_SPEED_RAMP_HEX.blueprint[0]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.blueprint[1]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.blueprint[2]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.blueprint[3]),
+  ],
+  slate: [
+    hexToRgb(ROAD_SPEED_RAMP_HEX.slate[0]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.slate[1]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.slate[2]),
+    hexToRgb(ROAD_SPEED_RAMP_HEX.slate[3]),
+  ],
+};
+
+export function getRoadSpeedRampHex(theme: ThemeId): string[] {
+  return [...ROAD_SPEED_RAMP_HEX[theme]];
+}
+
+export function sampleRoadSpeedColorRgb(ratio: number, theme: ThemeId): RgbTuple {
+  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+  const stops = SPEED_RAMP_STOPS;
+  const colors = ROAD_SPEED_RAMP_RGB[theme];
+  if (clamped <= stops[0]) return [colors[0][0], colors[0][1], colors[0][2]];
+  const lastIdx = stops.length - 1;
+  if (clamped >= stops[lastIdx]) return [colors[lastIdx][0], colors[lastIdx][1], colors[lastIdx][2]];
+  for (let i = 0; i < lastIdx; i++) {
+    if (clamped >= stops[i] && clamped <= stops[i + 1]) {
+      const t = (clamped - stops[i]) / (stops[i + 1] - stops[i]);
+      return [
+        Math.round(colors[i][0] + (colors[i + 1][0] - colors[i][0]) * t),
+        Math.round(colors[i][1] + (colors[i + 1][1] - colors[i][1]) * t),
+        Math.round(colors[i][2] + (colors[i + 1][2] - colors[i][2]) * t),
+      ];
+    }
+  }
+  return [colors[lastIdx][0], colors[lastIdx][1], colors[lastIdx][2]];
+}
+
+// Distinct from 0 km/h exact-match graphite (#475569) / Slate (#E2E8F0) so "No data" never collides visually.
+export function getNoDataRoadRgba(theme: ThemeId): RgbaTuple {
+  return theme === 'slate' ? [100, 116, 139, 215] : [203, 213, 225, 225];
+}
+
+// Distinct deep plum (Paper/Blueprint) & magenta (Slate) verified CVD-safe vs flow & No-data colors.
+export function getClosureRoadRgba(theme: ThemeId): RgbaTuple {
+  return theme === 'slate' ? [192, 38, 211, 250] : [74, 4, 78, 250];
+}
+
+const CALIBRATION_RAMP_HEX: Record<ThemeId, readonly [string, string, string]> = {
+  paper: ['#B44B00', '#475569', DELTA_RAMP.faster],
+  blueprint: ['#B44B00', '#475569', DELTA_RAMP.faster],
+  slate: ['#E69F00', '#E2E8F0', '#56B4E9'],
+};
+
+export function getCalibrationRampHex(theme: ThemeId): [string, string, string] {
+  const r = CALIBRATION_RAMP_HEX[theme];
+  return [r[0], r[1], r[2]];
+}
+
+/**
+ * Sample CVD-safe diverging color for calibration error (Sim - Obs in km/h).
+ * - <= -15 km/h: simulation slower than observed (warm burnt orange / amber)
+ * -   0 km/h:    crisp light neutral match (distinct from darker No-data gray)
+ * - >= +15 km/h: simulation faster than observed (cool blue)
+ */
+export function sampleCalibrationErrorRgb(deltaKmh: number, theme: ThemeId): RgbTuple {
+  const [slowerHex, midHex, fasterHex] = CALIBRATION_RAMP_HEX[theme];
+  const midRgb = hexToRgb(midHex);
+  if (!Number.isFinite(deltaKmh)) {
+    const nd = getNoDataRoadRgba(theme);
+    return [nd[0], nd[1], nd[2]];
+  }
+  const clamped = Math.max(-15, Math.min(15, deltaKmh));
+  if (clamped < 0) {
+    const t = Math.abs(clamped) / 15;
+    const target = hexToRgb(slowerHex);
+    return [
+      Math.round(midRgb[0] + (target[0] - midRgb[0]) * t),
+      Math.round(midRgb[1] + (target[1] - midRgb[1]) * t),
+      Math.round(midRgb[2] + (target[2] - midRgb[2]) * t),
+    ];
+  }
+  const t = clamped / 15;
+  const target = hexToRgb(fasterHex);
+  return [
+    Math.round(midRgb[0] + (target[0] - midRgb[0]) * t),
+    Math.round(midRgb[1] + (target[1] - midRgb[1]) * t),
+    Math.round(midRgb[2] + (target[2] - midRgb[2]) * t),
+  ];
 }

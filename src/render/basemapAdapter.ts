@@ -123,7 +123,7 @@ export function clearByoKey(): void {
  */
 export function sanitizeErrorMessage(msg: string): string {
   return msg
-    .replace(/((?:access_token|token|key)(?:\s*[=:]\s*|%3D))[^&\s#"')]+/gi, '$1[REDACTED]')
+    .replace(/((?:access_token|token|key)["']?(?:\s*[=:]\s*|%3D)["']?)[^&\s#"')]+/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[REDACTED]')
     .replace(/\bpk\.[A-Za-z0-9._-]+/g, '[REDACTED]')

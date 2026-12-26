@@ -5,14 +5,23 @@ import { getDemoPair, resolveDemoParam, type DemoId } from './core/demos';
 import { createInterpolatorScratch, interpolateAtTime } from './core/interpolator';
 import { computeKpis, computeScenarioDelta } from './core/kpis';
 import type {
+  CalibrationSummary,
   CameraPreset,
   ColorMode,
+  RoadColorMode,
   ScenarioKpis,
   ScenarioPair,
   StructuredParseError,
   SumoVizBundle,
   ThemeId,
 } from './core/types';
+import {
+  DEFAULT_MIN_CONFIDENCE,
+  computeCalibrationSummary,
+  matchTomTomProbesToLanesDetailed,
+  selectStratifiedLaneProbes,
+  type LaneObservation,
+} from './core/trafficTheory';
 import {
   VideoRecorderSession,
   compositeFrameToCanvas,
@@ -28,7 +37,7 @@ import {
   saveBasemapConfig,
   type BasemapConfig,
 } from './render/basemapAdapter';
-import { fetchTomTomLiveFlow, getEmbeddedTomTomKey } from './render/tomtomAdapter';
+import { fetchTomTomCorridorProbes, getEmbeddedTomTomKey } from './render/tomtomAdapter';
 import {
   CITY_PRESETS,
   type OsmWizardRecipe,
@@ -72,6 +81,7 @@ class SumoLensApp {
   private playing = true;
   private theme: ThemeId = 'paper';
   private colorMode: ColorMode = 'speed';
+  private roadColorMode: RoadColorMode = 'neutral';
   private activeWorker: Worker | null = null;
   private recorder: VideoRecorderSession | null = null;
 
@@ -84,8 +94,11 @@ class SumoLensApp {
   private dragDepth = 0;
   private needsRender = true;
   private lockedWizardCenter: [number, number] | null = null;
-  private tomtomActive = false;
+  private liveLaneObs: Map<string, LaneObservation> | null = null;
+  private liveCalSummary: CalibrationSummary | null = null;
+  private tomtomAbort: AbortController | null = null;
   private tomtomReqSeq = 0;
+  private loadSeq = 0;
 
   constructor() {
     const root = document.getElementById('app');
@@ -108,7 +121,12 @@ class SumoLensApp {
         onSelectVariant: (v) => this.selectVariant(v),
         onThemeChange: (t) => this.setTheme(t),
         onSelectMapLayer: (layer) => this.selectMapLayer(layer),
-        onToggleTomTomTraffic: (enabled) => this.toggleTomTomTraffic(enabled),
+        onRoadColorModeChange: (mode) => this.setRoadColorMode(mode),
+        onFetchLiveTomTom: () => {
+          const key = getEmbeddedTomTomKey();
+          if (key) void this.refreshTomTomCorridor(key);
+        },
+        onOpenHeavyRuns: () => this.shell.openLoadModal('heavy'),
         onSelectDimension: (dim) => this.setCameraPreset(dim === '3d' ? 'hero' : 'plan'),
         onToggleFollow: () => this.toggleFollowVehicle(),
         onTogglePlay: () => this.togglePlay(),
@@ -169,6 +187,9 @@ class SumoLensApp {
       },
       onContextLost: (lost) => {
         this.shell.setWebglLost(lost);
+      },
+      onLaneInspect: (info) => {
+        this.shell.setLaneTooltip(info);
       },
       onCameraChange: () => {
         if (this.shell.isWizardDrawerOpen()) {
@@ -252,6 +273,8 @@ class SumoLensApp {
           target.isContentEditable);
 
       if (e.key === 'Escape') {
+        this.scene.clearPinnedLaneInspect();
+        this.shell.setLaneTooltip(null);
         if (!this.recorder?.isRecording) {
           if (this.shell.isAnyModalOpen()) this.shell.closeModals();
           else if (this.shell.isWizardDrawerOpen()) this.shell.toggleWizard(false);
@@ -325,6 +348,7 @@ class SumoLensApp {
 
     window.addEventListener('beforeunload', () => {
       cancelAnimationFrame(this.rafId);
+      this.clearTomTomRequest();
       this.cancelActiveWorker();
       this.recorder?.cancel();
       this.scene.destroy();
@@ -332,6 +356,13 @@ class SumoLensApp {
   }
 
   private applyScenarioPair(pair: ScenarioPair, resetCamera: boolean): void {
+    this.clearTomTomRequest();
+    this.liveLaneObs = null;
+    this.liveCalSummary = null;
+    this.scene.setLiveLaneObservations(null);
+    this.shell.setLaneTooltip(null);
+    this.shell.setCalibrationLoading(false);
+
     this.pair = pair;
     this.activeVariant = 'baseline';
     this.activeBundle = pair.baseline;
@@ -374,6 +405,25 @@ class SumoLensApp {
       this.labelB
     );
 
+    this.loadSeq++;
+    const missingPrecalc =
+      (this.roadColorMode === 'tomtom-speed' || this.roadColorMode === 'calibration-error') &&
+      !this.bundleHasPrecalcObs(this.activeBundle);
+    const missingSim =
+      this.roadColorMode === 'sim-speed' && !this.bundleHasSimSpeeds(this.activeBundle);
+    if (missingPrecalc || missingSim) {
+      this.roadColorMode = 'neutral';
+      this.shell.setRoadColorMode('neutral', true);
+      this.scene.setRoadColorMode('neutral');
+      this.shell.showNotice(
+        missingSim
+          ? 'Road coloring reset to Asphalt for new scenario (no per-lane simulated speeds).'
+          : 'Road coloring reset to Asphalt for new scenario (no embedded traffic data).'
+      );
+    } else if (this.roadColorMode !== 'neutral') {
+      this.shell.setRoadColorMode(this.roadColorMode, true);
+    }
+
     this.scene.loadBundle(this.activeBundle, resetCamera);
     if (resetCamera) {
       if (pair.cameraHint) {
@@ -384,6 +434,7 @@ class SumoLensApp {
       this.shell.setCameraPresetActive(in2d ? 'plan' : 'hero');
       this.shell.setFollowActive(false);
     }
+    this.syncCalibrationUi();
     this.needsRender = true;
     this.renderSimulationFrame();
     this.pushInspectorUpdate();
@@ -392,8 +443,17 @@ class SumoLensApp {
   private selectVariant(variant: 'baseline' | 'intervention'): void {
     const nextBundle = variant === 'intervention' ? this.pair.intervention : this.pair.baseline;
     if (!nextBundle || variant === this.activeVariant) return;
+    this.clearTomTomRequest();
+    this.shell.setCalibrationLoading(false);
+    this.scene.clearPinnedLaneInspect();
+    this.shell.setLaneTooltip(null);
     this.activeVariant = variant;
     this.activeBundle = nextBundle;
+    if (this.bundleHasPrecalcObs(nextBundle)) {
+      this.liveLaneObs = null;
+      this.liveCalSummary = null;
+      this.scene.setLiveLaneObservations(null);
+    }
     // Keep exact camera & timeline clock for unmistakable side-by-side policy comparison
     this.scene.loadBundle(this.activeBundle, false);
     const delta =
@@ -408,6 +468,14 @@ class SumoLensApp {
       this.labelA,
       this.labelB
     );
+    if (this.roadColorMode === 'sim-speed') {
+      this.shell.setRoadColorMode('sim-speed', this.bundleHasSimSpeeds(this.activeBundle));
+    } else if (this.roadColorMode === 'tomtom-speed' || this.roadColorMode === 'calibration-error') {
+      const hasObs =
+        this.bundleHasPrecalcObs(this.activeBundle) || (this.liveCalSummary?.matchedLanes ?? 0) > 0;
+      this.shell.setRoadColorMode(this.roadColorMode, hasObs);
+    }
+    this.syncCalibrationUi();
     this.needsRender = true;
     this.renderSimulationFrame();
     this.pushInspectorUpdate();
@@ -656,73 +724,228 @@ class SumoLensApp {
       });
   }
 
-  private toggleTomTomTraffic(enabled: boolean): void {
-    const key = getEmbeddedTomTomKey();
-    if (enabled && !key) {
-      this.tomtomActive = false;
-      this.shell.showNotice('Set TOMTOM_API_FREE in GitHub Secrets to enable live traffic.');
-      this.shell.setTomTomActive(false);
+  private clearTomTomRequest(): void {
+    this.tomtomAbort?.abort();
+    this.tomtomAbort = null;
+    this.tomtomReqSeq++;
+  }
+
+  private bundleHasPrecalcObs(bundle: SumoVizBundle): boolean {
+    const lanes = bundle.manifest.network?.lanes;
+    if (!lanes) return false;
+    return lanes.some(
+      (ln) =>
+        typeof ln.obsSpeedMps === 'number' &&
+        Number.isFinite(ln.obsSpeedMps) &&
+        typeof ln.obsConfidence === 'number' &&
+        Number.isFinite(ln.obsConfidence) &&
+        ln.obsConfidence >= DEFAULT_MIN_CONFIDENCE
+    );
+  }
+
+  private bundleHasSimSpeeds(bundle: SumoVizBundle): boolean {
+    const lanes = bundle.manifest.network?.lanes;
+    if (!lanes) return false;
+    return lanes.some((ln) => typeof ln.simSpeedMps === 'number' && Number.isFinite(ln.simSpeedMps));
+  }
+
+  private syncCalibrationUi(statusNote?: string, showRetry = false): void {
+    const lanes = this.activeBundle.manifest.network?.lanes ?? [];
+    const variantLabel = this.activeVariant === 'intervention' ? this.labelB : this.labelA;
+    const isWgs84 = this.activeBundle.manifest.coordMode === 'wgs84';
+    const hasLiveKey = Boolean(getEmbeddedTomTomKey());
+    const hasPrecalc = this.bundleHasPrecalcObs(this.activeBundle);
+
+    if (this.liveLaneObs && this.liveLaneObs.size > 0 && this.liveCalSummary) {
+      const recomputed = computeCalibrationSummary(lanes, this.liveLaneObs, {
+        source: this.liveCalSummary.source,
+        capturedAt: this.liveCalSummary.capturedAt,
+        split: 'live_uncalibrated',
+        probesRequested: this.liveCalSummary.probesRequested,
+        probesMatched: this.liveCalSummary.probesMatched,
+        rejectionCounts: this.liveCalSummary.rejectionCounts,
+        singleSeedWarning: this.liveCalSummary.singleSeedWarning,
+      });
+      this.liveCalSummary = recomputed;
+      this.shell.setCalibrationSummary(
+        recomputed,
+        statusNote ?? `Live corridor matched vs ${variantLabel} · ${recomputed.capturedAt}`
+      );
+      this.shell.setCalibrationActions({ showFetchLive: isWgs84 && hasLiveKey, showRetry, showGuide: false });
       return;
     }
 
-    const ok = this.scene.setTomTomTrafficEnabled(enabled, key);
-    this.tomtomActive = ok;
-    this.shell.setTomTomActive(ok);
-
-    if (!ok) {
-      this.tomtomReqSeq++;
-      this.shell.setLiveFlowReadout('—');
-      this.shell.showNotice('TomTom live traffic flow disabled.');
+    if (this.activeBundle.manifest.calibration) {
+      const cal = this.activeBundle.manifest.calibration;
+      this.shell.setCalibrationSummary(
+        cal,
+        statusNote ?? `Embedded (${cal.split ?? 'in_sample'}) · ${variantLabel} · ${cal.capturedAt}`
+      );
+      this.shell.setCalibrationActions({ showFetchLive: false, showRetry: false, showGuide: false });
       return;
     }
 
+    this.shell.setCalibrationSummary(null, statusNote);
+    this.shell.setCalibrationActions({
+      showFetchLive: !hasPrecalc && isWgs84 && hasLiveKey,
+      showRetry,
+      showGuide: !hasPrecalc,
+    });
+  }
+
+  private setRoadColorMode(mode: RoadColorMode): void {
+    this.roadColorMode = mode;
+    this.scene.setRoadColorMode(mode);
+
+    if (mode === 'neutral') {
+      this.clearTomTomRequest();
+      this.shell.setCalibrationLoading(false);
+      this.shell.setRoadColorMode('neutral', true);
+      this.syncCalibrationUi();
+      return;
+    }
+
+    if (mode === 'sim-speed') {
+      this.clearTomTomRequest();
+      this.shell.setCalibrationLoading(false);
+      const hasSim = this.bundleHasSimSpeeds(this.activeBundle);
+      this.shell.setRoadColorMode('sim-speed', hasSim);
+      if (!hasSim) {
+        this.shell.showNotice('No precalculated per-lane sim speeds in this bundle — showing asphalt.');
+      }
+      this.syncCalibrationUi(
+        hasSim ? 'Showing motorized per-lane simulated speeds.' : 'No per-lane simulated speeds in this bundle.'
+      );
+      return;
+    }
+
+    // Open scorecard drawer immediately so calibration provenance and actions are visible
+    this.shell.toggleInspector(true);
+
+    if (this.bundleHasPrecalcObs(this.activeBundle)) {
+      this.clearTomTomRequest();
+      this.shell.setCalibrationLoading(false);
+      this.shell.setRoadColorMode(mode, true);
+      this.syncCalibrationUi();
+      return;
+    }
+
+    if ((this.liveCalSummary?.matchedLanes ?? 0) > 0) {
+      this.shell.setRoadColorMode(mode, true);
+      this.syncCalibrationUi();
+      return;
+    }
+
+    // Never trigger external api.tomtom.com egress silently; show explicit consent CTA instead
+    this.shell.setRoadColorMode(mode, false);
     if (this.activeBundle.manifest.coordMode !== 'wgs84') {
-      this.shell.setLiveFlowReadout('Local XY (no geo)');
-      this.shell.showNotice('TomTom live traffic overlay enabled (Local XY scenario has no WGS84 benchmark).');
+      this.syncCalibrationUi('Local XY scenario has no WGS84 coordinates for external traffic matching.');
+      this.shell.showNotice('External traffic matching requires a WGS84 scenario — showing asphalt.');
       return;
     }
 
-    if (key) {
-      void this.refreshTomTomBenchmark(key);
+    const hasKey = Boolean(getEmbeddedTomTomKey());
+    if (hasKey) {
+      this.syncCalibrationUi(
+        'No embedded traffic snapshot. Click "Query TomTom API (≤16)" to request external corridor probes.'
+      );
+    } else {
+      this.syncCalibrationUi(
+        'No embedded traffic snapshot in this scenario. Open Calibration Guide to build a calibrated bundle.'
+      );
     }
   }
 
-  private async refreshTomTomBenchmark(apiKey: string): Promise<void> {
+  private async refreshTomTomCorridor(apiKey: string): Promise<void> {
+    this.clearTomTomRequest();
     const reqSeq = ++this.tomtomReqSeq;
-    const { originLat, originLon } = this.activeBundle.manifest;
-    this.shell.setLiveFlowReadout('Fetching…');
+    const abort = new AbortController();
+    this.tomtomAbort = abort;
+
+    const lanes = this.activeBundle.manifest.network?.lanes ?? [];
+    const { originLon, originLat } = this.activeBundle.manifest;
+    const variantLabel = this.activeVariant === 'intervention' ? this.labelB : this.labelA;
+    const probes = selectStratifiedLaneProbes(lanes, originLon, originLat, 16, 150);
+    if (probes.length === 0) {
+      this.shell.setCalibrationLoading(false);
+      this.shell.setRoadColorMode(this.roadColorMode, false);
+      this.syncCalibrationUi('No motorized road lanes available for corridor probes.');
+      return;
+    }
+
+    this.shell.setCalibrationLoading(true, `Fetching TomTom corridor (0/${probes.length})…`);
     try {
-      const flow = await fetchTomTomLiveFlow(originLat, originLon, apiKey);
-      if (reqSeq !== this.tomtomReqSeq || !this.tomtomActive) return;
-      if (!flow) {
-        this.shell.setLiveFlowReadout('No segment data');
-        this.shell.showNotice('TomTom live traffic overlay enabled (no flow segment data at origin).');
-        return;
-      }
+      const fetchRes = await fetchTomTomCorridorProbes(probes, apiKey, {
+        signal: abort.signal,
+        concurrency: 4,
+        timeoutMs: 8_000,
+        onProgress: (done, total) => {
+          if (reqSeq === this.tomtomReqSeq) {
+            this.shell.setCalibrationLoading(true, `Fetching TomTom corridor (${done}/${total})…`);
+          }
+        },
+      });
+      if (reqSeq !== this.tomtomReqSeq) return;
 
-      const confPct = flow.confidence <= 1 ? Math.round(flow.confidence * 100) : Math.round(flow.confidence);
-      const closureTag = flow.roadClosure ? ' · CLOSED' : '';
-      this.shell.setLiveFlowReadout(
-        `${Math.round(flow.currentSpeedKmh)} / ${Math.round(flow.freeFlowSpeedKmh)} km/h (conf ${confPct}%)${closureTag}`
+      const segments = fetchRes.segments;
+      const { observations: obsMap, rejectionCounts } = matchTomTomProbesToLanesDetailed(
+        lanes,
+        segments,
+        originLon,
+        originLat
       );
+      this.liveLaneObs = obsMap;
+      this.scene.setLiveLaneObservations(obsMap);
 
-      const simKpis =
-        this.activeVariant === 'intervention' && this.interventionKpis
-          ? this.interventionKpis
-          : this.baselineKpis;
-      const simSpeedKmh = this.liveSpeedKmh > 0 ? this.liveSpeedKmh : simKpis.spaceMeanSpeedKmh;
-      const deltaKmh = simSpeedKmh - flow.currentSpeedKmh;
-      const deltaSign = deltaKmh >= 0 ? '+' : '';
+      const summary = computeCalibrationSummary(lanes, obsMap, {
+        source: 'tomtom-live',
+        capturedAt: new Date().toISOString().slice(0, 19) + 'Z',
+        split: 'live_uncalibrated',
+        probesRequested: probes.length,
+        probesMatched: segments.length,
+        rejectionCounts,
+        singleSeedWarning: this.activeBundle.kpis.seedCount <= 1,
+      });
+      this.liveCalSummary = summary;
+      this.shell.setCalibrationLoading(false);
+      this.shell.setRoadColorMode(this.roadColorMode, summary.matchedLanes > 0);
+
+      const partialWarn =
+        fetchRes.abortedReason
+          ? ` (stopped: ${fetchRes.abortedReason})`
+          : fetchRes.failedCount > 0
+            ? ` (${fetchRes.failedCount} failed)`
+            : '';
+      const covDenom = summary.motorizedLanes ?? summary.totalLanes;
+      const note =
+        summary.matchedLanes > 0
+          ? `Live corridor matched ${summary.matchedLanes}/${covDenom} motorized lanes vs ${variantLabel}${partialWarn}.`
+          : `No high-confidence (≥50%) TomTom matches found${partialWarn}.`;
+      this.shell.setCalibrationSummary(summary, note);
+      this.shell.setCalibrationActions({
+        showFetchLive: true,
+        showRetry: Boolean(fetchRes.abortedReason || fetchRes.failedCount > 0),
+        showGuide: false,
+      });
       this.shell.showNotice(
-        `TomTom Live: ${flow.currentSpeedKmh.toFixed(0)} km/h (free ${flow.freeFlowSpeedKmh.toFixed(0)}) vs Sim: ${simSpeedKmh.toFixed(1)} km/h (${deltaSign}${deltaKmh.toFixed(1)} km/h)`,
+        summary.matchedLanes > 0
+          ? `TomTom matched ${summary.matchedLanes} lanes · RMSE ${summary.rmseKmh.toFixed(1)} km/h${partialWarn}`
+          : `No high-confidence TomTom lane matches${partialWarn}.`,
         6000
       );
     } catch (err) {
-      if (reqSeq !== this.tomtomReqSeq || !this.tomtomActive) return;
-      this.shell.setLiveFlowReadout('Unavailable');
-      this.shell.showNotice(
-        `TomTom live overlay enabled (${sanitizeErrorMessage(err instanceof Error ? err.message : 'live flow fetch failed')}).`
-      );
+      if (reqSeq !== this.tomtomReqSeq || (err instanceof DOMException && err.name === 'AbortError')) return;
+      const msg = sanitizeErrorMessage(err instanceof Error ? err.message : 'TomTom corridor fetch failed');
+      this.shell.setCalibrationLoading(false);
+      const stillHasData =
+        this.bundleHasPrecalcObs(this.activeBundle) || (this.liveCalSummary?.matchedLanes ?? 0) > 0;
+      this.shell.setRoadColorMode(this.roadColorMode, stillHasData);
+      this.syncCalibrationUi(`Live corridor unavailable (${msg}). Unmatched lanes stay neutral.`, true);
+      this.shell.showNotice(`TomTom corridor unavailable (${msg}).`);
+    } finally {
+      if (this.tomtomAbort === abort) {
+        this.tomtomAbort = null;
+      }
     }
   }
 
@@ -856,6 +1079,7 @@ class SumoLensApp {
   }
 
   private cancelActiveWorker(): void {
+    this.loadSeq++;
     if (this.activeWorker) {
       this.activeWorker.terminate();
       this.activeWorker = null;
@@ -864,11 +1088,14 @@ class SumoLensApp {
   }
 
   private async handlePairedSumoViz(files: File[]): Promise<void> {
+    const seq = ++this.loadSeq;
     try {
       this.shell.setLoadProgress(true, 20, `Decoding ${files[0].name} & ${files[1].name}…`);
       const [bufA, bufB] = await Promise.all([files[0].arrayBuffer(), files[1].arrayBuffer()]);
+      if (seq !== this.loadSeq) return;
       this.shell.setLoadProgress(true, 65, 'Pairing Setup A & Setup B…');
       const [bundleA, bundleB] = await Promise.all([decodeSumoViz(bufA), decodeSumoViz(bufB)]);
+      if (seq !== this.loadSeq) return;
       const paired = pairSumoVizBundles([bundleA, bundleB]);
       const isLocal = paired.baseline.manifest.coordMode === 'local_xy';
       const pair: ScenarioPair = {
@@ -886,6 +1113,7 @@ class SumoLensApp {
       this.shell.closeModals();
       this.shell.showNotice(`Comparing ${files[0].name} vs. ${files[1].name}`);
     } catch (err) {
+      if (seq !== this.loadSeq) return;
       this.shell.setLoadProgress(false);
       this.shell.setLoadError(
         sanitizeErrorMessage(err instanceof Error ? err.message : 'Failed to decode paired .sumoviz files.'),

@@ -10,19 +10,31 @@ import type {
   CameraPreset,
   ColorMode,
   CoordMode,
+  RoadColorMode,
   SumoVizBundle,
   ThemeId,
   VehicleTypeCode,
 } from '../core/types';
+import {
+  DEFAULT_MIN_CONFIDENCE,
+  type LaneObservation,
+} from '../core/trafficTheory';
 import {
   buildBasemapStyle,
   createBlueprintStyle,
   sanitizeErrorMessage,
   type BasemapConfig,
 } from './basemapAdapter';
-import { getVehicleClassRgb, sampleSpeedColorRgb, THEME_META } from './palettes';
+import {
+  getClosureRoadRgba,
+  getNoDataRoadRgba,
+  getVehicleClassRgb,
+  sampleCalibrationErrorRgb,
+  sampleRoadSpeedColorRgb,
+  sampleSpeedColorRgb,
+  THEME_META,
+} from './palettes';
 import { loadGlbMesh } from './glbLoader';
-import { buildTomTomFlowTileUrl } from './tomtomAdapter';
 import {
   VEHICLE_DOT_RADIUS,
   VEHICLE_LENGTH_M,
@@ -35,6 +47,20 @@ import {
 export type LodMode = '3d' | 'dots';
 export type NoticeLevel = 'info' | 'warning' | 'error';
 
+export interface LaneInspectInfo {
+  id: string;
+  x: number;
+  y: number;
+  roadColorMode: RoadColorMode;
+  speedLimit?: number;
+  simSpeedMps?: number;
+  simSampleCount?: number;
+  obsSpeedMps?: number;
+  obsFreeFlowMps?: number;
+  obsConfidence?: number;
+  obsClosure?: boolean;
+}
+
 export interface SceneControllerOptions {
   container: HTMLElement;
   theme?: ThemeId;
@@ -42,6 +68,7 @@ export interface SceneControllerOptions {
   basemapConfig?: BasemapConfig;
   onNotice?: (message: string, level: NoticeLevel) => void;
   onContextLost?: (lost: boolean) => void;
+  onLaneInspect?: (info: LaneInspectInfo | null) => void;
   onCameraChange?: (state: {
     zoom: number;
     pitch: number;
@@ -60,9 +87,18 @@ interface PositionedVehicle {
 }
 
 interface LanePathDatum {
+  id: string;
   casingPath: [number, number, number][];
   bedPath: [number, number, number][];
   width: number;
+  motorized?: boolean;
+  speedLimit?: number;
+  simSpeedMps?: number;
+  simSampleCount?: number;
+  obsSpeedMps?: number;
+  obsFreeFlowMps?: number;
+  obsConfidence?: number;
+  obsClosure?: boolean;
 }
 
 interface JunctionDatum {
@@ -161,6 +197,7 @@ export class SceneController {
   private readonly containerEl: HTMLElement;
   private readonly onNotice?: (message: string, level: NoticeLevel) => void;
   private readonly onContextLost?: (lost: boolean) => void;
+  private readonly onLaneInspect?: (info: LaneInspectInfo | null) => void;
   private readonly onCameraChange?: (state: {
     zoom: number;
     pitch: number;
@@ -202,8 +239,10 @@ export class SceneController {
     setMapTypeId: (id: string) => void;
   } | null = null;
   private gmapsEnabled = false;
-  private tomtomEnabled = false;
-  private tomtomApiKey: string | null = null;
+  private roadColorMode: RoadColorMode = 'neutral';
+  private liveLaneObservations: Map<string, LaneObservation> | null = null;
+  private obsSeq = 0;
+  private pinnedLaneId: string | null = null;
 
   private readonly frameDeltasMs: number[] = [];
   private lastFrameTimestamp = 0;
@@ -217,7 +256,6 @@ export class SceneController {
   private destroyed = false;
 
   private readonly handleMapErrorBound: (ev: MapErrorEvent) => void;
-  private readonly handleStyleLoadBound: () => void;
   private readonly handleCameraBound: () => void;
   private readonly handleUserInteractBound: () => void;
   private readonly handleContextLostBound: (ev: Event) => void;
@@ -230,6 +268,7 @@ export class SceneController {
     this.basemapConfig = options.basemapConfig ?? { provider: 'osm-free' };
     this.onNotice = options.onNotice;
     this.onContextLost = options.onContextLost;
+    this.onLaneInspect = options.onLaneInspect;
     this.onCameraChange = options.onCameraChange;
 
     this.map = new maplibregl.Map({
@@ -256,7 +295,6 @@ export class SceneController {
     this.currentLod = this.map.getZoom() >= LOD_ENTER_3D_ZOOM ? '3d' : 'dots';
 
     this.handleMapErrorBound = (ev) => this.handleMapError(ev);
-    this.handleStyleLoadBound = () => this.syncTomTomLayer();
     this.handleCameraBound = () => this.handleCameraMove();
     this.handleUserInteractBound = () => {
       this.stopOrbit();
@@ -277,7 +315,6 @@ export class SceneController {
     };
 
     this.map.on('error', this.handleMapErrorBound);
-    this.map.on('style.load', this.handleStyleLoadBound);
     this.map.on('zoom', this.handleCameraBound);
     this.map.on('move', this.handleCameraBound);
     this.map.on('dragstart', this.handleUserInteractBound);
@@ -420,49 +457,36 @@ export class SceneController {
     this.gmapsMap.setHeading?.(this.map.getBearing());
   }
 
-  setTomTomTrafficEnabled(enabled: boolean, apiKey?: string): boolean {
-    const trimmed = apiKey?.trim() || null;
-    this.tomtomEnabled = enabled && Boolean(trimmed);
-    this.tomtomApiKey = trimmed;
-    this.syncTomTomLayer();
-    return this.tomtomEnabled;
+  setRoadColorMode(mode: RoadColorMode): void {
+    if (this.destroyed || this.roadColorMode === mode) return;
+    this.roadColorMode = mode;
+    if (mode === 'neutral') {
+      this.pinnedLaneId = null;
+      this.onLaneInspect?.(null);
+    }
+    this.rebuildStaticLayers();
+    this.pushLayers();
   }
 
-  private syncTomTomLayer(): void {
-    if (this.destroyed || !this.map.isStyleLoaded()) return;
-    const layerId = 'tomtom-traffic-flow-layer';
-    const sourceId = 'tomtom-traffic-flow';
+  clearPinnedLaneInspect(): void {
+    if (this.pinnedLaneId !== null) {
+      this.pinnedLaneId = null;
+      this.onLaneInspect?.(null);
+    }
+  }
 
-    if (!this.tomtomEnabled || !this.tomtomApiKey) {
-      if (this.map.getLayer(layerId)) {
-        this.map.removeLayer(layerId);
-      }
-      if (this.map.getSource(sourceId)) {
-        this.map.removeSource(sourceId);
-      }
-      return;
-    }
-
-    if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'raster',
-        tiles: [buildTomTomFlowTileUrl(this.tomtomApiKey)],
-        tileSize: 256,
-        maxzoom: 22,
-      });
-    }
-    if (!this.map.getLayer(layerId)) {
-      this.map.addLayer({
-        id: layerId,
-        type: 'raster',
-        source: sourceId,
-        paint: { 'raster-opacity': 0.72 },
-      });
-    }
+  setLiveLaneObservations(obs: Map<string, LaneObservation> | null): void {
+    if (this.destroyed) return;
+    this.liveLaneObservations = obs;
+    this.obsSeq++;
+    this.rebuildStaticLayers();
+    this.pushLayers();
   }
 
   loadBundle(bundle: SumoVizBundle, fitCamera = true): void {
     if (this.destroyed) return;
+    this.pinnedLaneId = null;
+    this.onLaneInspect?.(null);
     this.coordMode = bundle.manifest.coordMode;
     // Map local_xy onto the (0, 0) equator anchor so meter projection & Blueprint grid share one code path
     if (this.coordMode === 'local_xy') {
@@ -708,7 +732,6 @@ export class SceneController {
     canvas.removeEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
 
     this.map.off('error', this.handleMapErrorBound);
-    this.map.off('style.load', this.handleStyleLoadBound);
     this.map.off('zoom', this.handleCameraBound);
     this.map.off('move', this.handleCameraBound);
     this.map.off('dragstart', this.handleUserInteractBound);
@@ -747,7 +770,6 @@ export class SceneController {
 
   private handleMapError(ev: MapErrorEvent): void {
     if (this.destroyed || this.circuitTripped || this.theme === 'blueprint') return;
-    if ((ev as { sourceId?: string }).sourceId === 'tomtom-traffic-flow') return;
     const rawMsg = ev.error?.message ?? 'Tile request error';
     const isTileOrNetwork =
       Boolean((ev as { sourceId?: string }).sourceId) ||
@@ -873,9 +895,18 @@ export class SceneController {
       }
       if (bedPath.length >= 2) {
         out.push({
+          id: lane.id,
           casingPath,
           bedPath,
           width: lane.width && Number.isFinite(lane.width) && lane.width > 0 ? lane.width : 3.2,
+          motorized: lane.motorized,
+          speedLimit: lane.speedLimit,
+          simSpeedMps: lane.simSpeedMps,
+          simSampleCount: lane.simSampleCount,
+          obsSpeedMps: lane.obsSpeedMps,
+          obsFreeFlowMps: lane.obsFreeFlowMps,
+          obsConfidence: lane.obsConfidence,
+          obsClosure: lane.obsClosure,
         });
       }
     }
@@ -1050,6 +1081,103 @@ export class SceneController {
     return lines;
   }
 
+  private getMergedLaneObs(d: LanePathDatum): {
+    obsSpeedMps?: number;
+    obsFreeFlowMps?: number;
+    obsConfidence?: number;
+    obsClosure: boolean;
+  } {
+    const live = this.liveLaneObservations?.get(d.id);
+    if (live) {
+      return {
+        obsSpeedMps: live.obsSpeedMps,
+        obsFreeFlowMps: live.obsFreeFlowMps,
+        obsConfidence: live.obsConfidence,
+        obsClosure: live.obsClosure,
+      };
+    }
+    return {
+      obsSpeedMps: d.obsSpeedMps,
+      obsFreeFlowMps: d.obsFreeFlowMps,
+      obsConfidence: d.obsConfidence,
+      obsClosure: Boolean(d.obsClosure),
+    };
+  }
+
+  private buildLaneInspect(d: LanePathDatum, x: number, y: number): LaneInspectInfo {
+    const merged = this.getMergedLaneObs(d);
+    return {
+      id: d.id,
+      x,
+      y,
+      roadColorMode: this.roadColorMode,
+      speedLimit: d.speedLimit,
+      simSpeedMps: d.simSpeedMps,
+      simSampleCount: d.simSampleCount,
+      obsSpeedMps: merged.obsSpeedMps,
+      obsFreeFlowMps: merged.obsFreeFlowMps,
+      obsConfidence: merged.obsConfidence,
+      obsClosure: merged.obsClosure,
+    };
+  }
+
+  private resolveLaneBedColor(d: LanePathDatum): [number, number, number, number] {
+    const meta = THEME_META[this.theme];
+    if (this.roadColorMode === 'neutral') {
+      return meta.roadRgba;
+    }
+
+    const noDataRgba = getNoDataRoadRgba(this.theme);
+    if (d.motorized === false) {
+      return noDataRgba;
+    }
+
+    if (this.roadColorMode === 'sim-speed') {
+      if (typeof d.simSpeedMps !== 'number' || !Number.isFinite(d.simSpeedMps)) {
+        return noDataRgba;
+      }
+      const ref =
+        typeof d.speedLimit === 'number' && Number.isFinite(d.speedLimit) && d.speedLimit > 0
+          ? d.speedLimit
+          : this.freeFlowSpeedMps;
+      const [r, g, b] = sampleRoadSpeedColorRgb(d.simSpeedMps / Math.max(1, ref), this.theme);
+      return [r, g, b, 248];
+    }
+
+    const { obsSpeedMps, obsFreeFlowMps, obsConfidence, obsClosure } = this.getMergedLaneObs(d);
+
+    // Strict confidence abstention: never tint unmatched, missing, NaN, or low-confidence segments
+    if (
+      typeof obsSpeedMps !== 'number' ||
+      !Number.isFinite(obsSpeedMps) ||
+      typeof obsConfidence !== 'number' ||
+      !Number.isFinite(obsConfidence) ||
+      obsConfidence < DEFAULT_MIN_CONFIDENCE
+    ) {
+      return noDataRgba;
+    }
+
+    if (this.roadColorMode === 'tomtom-speed') {
+      if (obsClosure) {
+        return getClosureRoadRgba(this.theme);
+      }
+      const refFf =
+        typeof obsFreeFlowMps === 'number' && Number.isFinite(obsFreeFlowMps) && obsFreeFlowMps > 0
+          ? obsFreeFlowMps
+          : this.freeFlowSpeedMps;
+      const [r, g, b] = sampleRoadSpeedColorRgb(obsSpeedMps / Math.max(1, refFf), this.theme);
+      return [r, g, b, 248];
+    }
+
+    // calibration-error: diverging Sim - Obs (km/h) over matched motorized active segments only
+    if (obsClosure || typeof d.simSpeedMps !== 'number' || !Number.isFinite(d.simSpeedMps)) {
+      return noDataRgba;
+    }
+    const deltaKmh = (d.simSpeedMps - obsSpeedMps) * 3.6;
+    const [r, g, b] = sampleCalibrationErrorRgb(deltaKmh, this.theme);
+    return [r, g, b, 248];
+  }
+
   private rebuildStaticLayers(): void {
     const meta = THEME_META[this.theme];
     const layers: Layer[] = [];
@@ -1129,16 +1257,66 @@ export class SceneController {
           id: 'sumo-lane-beds',
           data: this.lanePaths,
           getPath: (d) => d.bedPath,
-          getColor: meta.roadRgba,
+          getColor: (d) => this.resolveLaneBedColor(d),
           getWidth: (d) => d.width + 0.15,
           widthUnits: 'meters',
           capRounded: true,
           jointRounded: true,
-          pickable: false,
+          pickable: this.roadColorMode !== 'neutral',
+          onHover: (info) => {
+            if (this.pinnedLaneId !== null) return;
+            if (this.roadColorMode === 'neutral' || !info?.object) {
+              this.onLaneInspect?.(null);
+              return;
+            }
+            this.onLaneInspect?.(this.buildLaneInspect(info.object as LanePathDatum, info.x, info.y));
+          },
+          onClick: (info) => {
+            if (this.roadColorMode === 'neutral' || !info?.object) {
+              this.clearPinnedLaneInspect();
+              return;
+            }
+            const d = info.object as LanePathDatum;
+            if (this.pinnedLaneId === d.id) {
+              this.clearPinnedLaneInspect();
+              return;
+            }
+            this.pinnedLaneId = d.id;
+            this.onLaneInspect?.(this.buildLaneInspect(d, info.x, info.y));
+          },
           parameters: { depthWriteEnabled: false },
-          updateTriggers: { getColor: [this.theme] },
+          updateTriggers: { getColor: [this.theme, this.roadColorMode, this.obsSeq] },
         })
       );
+
+      if (this.roadColorMode === 'tomtom-speed') {
+        const closedLanes = this.lanePaths.filter((d) => {
+          if (d.motorized === false) return false;
+          const m = this.getMergedLaneObs(d);
+          return (
+            m.obsClosure &&
+            typeof m.obsConfidence === 'number' &&
+            Number.isFinite(m.obsConfidence) &&
+            m.obsConfidence >= DEFAULT_MIN_CONFIDENCE
+          );
+        });
+        if (closedLanes.length > 0) {
+          layers.push(
+            new PathLayer<LanePathDatum>({
+              id: 'sumo-closure-stripes',
+              data: closedLanes,
+              getPath: (d) => d.bedPath.map(([lon, lat, z]) => [lon, lat, z + 0.04] as [number, number, number]),
+              getColor: this.theme === 'slate' ? [15, 23, 42, 235] : [255, 255, 255, 235],
+              getWidth: (d) => Math.max(0.8, d.width * 0.28),
+              widthUnits: 'meters',
+              capRounded: false,
+              pickable: false,
+              parameters: { depthWriteEnabled: false },
+              updateTriggers: { getColor: [this.theme] },
+            })
+          );
+        }
+      }
     }
 
     if (this.junctionPolygons.length > 0) {
