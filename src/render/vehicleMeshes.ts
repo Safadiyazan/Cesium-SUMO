@@ -339,42 +339,47 @@ function buildPedestrianMesh(): MeshGeometry {
 
 function buildRailMesh(): MeshGeometry {
   const b = createBuilder();
-  // Sleek articulated tram / metro car: 18.0 × 2.65 × 3.2m, front bumper at y = 0
+  // 2-car articulated Swiss tram / metro: total 18.0 × 2.65m, front bumper at y = 0, rear at y = -18.0
+  // Front carriage: y ∈ [-8.5, 0] with tapered aerodynamic nose
   addPrism(b, {
     cx: 0,
-    cy: -9.0,
+    cy: -4.25,
     z0: 0,
-    z1: 0.38,
-    width: 2.48,
-    length: 17.8,
-    topWidth: 2.65,
-    topLength: 18.0,
-  });
-  addPrism(b, {
-    cx: 0,
-    cy: -9.0,
-    z0: 0.38,
-    z1: 2.9,
+    z1: 2.95,
     width: 2.65,
-    length: 18.0,
-    topWidth: 2.5,
-    topLength: 17.3,
+    length: 8.5,
+    topWidth: 2.46,
+    topLength: 8.1,
+    topOffsetY: -0.15,
   });
+  // Recessed articulation bellows joint: y ∈ [-9.5, -8.5] (distinct visual waist vs single-body bus)
   addPrism(b, {
     cx: 0,
     cy: -9.0,
-    z0: 2.9,
-    z1: 3.22,
-    width: 2.5,
-    length: 17.3,
-    topWidth: 2.1,
-    topLength: 16.5,
+    z0: 0.25,
+    z1: 2.7,
+    width: 1.92,
+    length: 1.0,
   });
-  // Minimalist roof equipment pods & pantograph mount
-  addPrism(b, { cx: 0, cy: -5.2, z0: 3.22, z1: 3.52, width: 1.4, length: 3.2, topWidth: 1.2, topLength: 2.8 });
-  addPrism(b, { cx: 0, cy: -12.8, z0: 3.22, z1: 3.52, width: 1.4, length: 3.2, topWidth: 1.2, topLength: 2.8 });
-  addPrism(b, { cx: 0, cy: -9.0, z0: 3.22, z1: 3.72, width: 0.85, length: 1.1, topWidth: 0.55, topLength: 0.7 });
-  return finalizeMesh(b); // 72 tris
+  // Rear carriage: y ∈ [-18.0, -9.5]
+  addPrism(b, {
+    cx: 0,
+    cy: -13.75,
+    z0: 0,
+    z1: 2.95,
+    width: 2.65,
+    length: 8.5,
+    topWidth: 2.46,
+    topLength: 8.1,
+    topOffsetY: 0.15,
+  });
+  // Roof equipment pods on both carriages
+  addPrism(b, { cx: 0, cy: -4.6, z0: 2.95, z1: 3.3, width: 1.35, length: 3.2, topWidth: 1.15, topLength: 2.8 });
+  addPrism(b, { cx: 0, cy: -13.4, z0: 2.95, z1: 3.3, width: 1.35, length: 3.2, topWidth: 1.15, topLength: 2.8 });
+  // Tall raised overhead pantograph mast + collector bar on front carriage (z up to 4.35m)
+  addPrism(b, { cx: 0, cy: -2.6, z0: 3.3, z1: 4.15, width: 0.35, length: 0.9, topWidth: 0.22, topLength: 0.45 });
+  addPrism(b, { cx: 0, cy: -2.6, z0: 4.15, z1: 4.35, width: 1.65, length: 0.22 });
+  return finalizeMesh(b); // 84 tris
 }
 
 function buildShadowQuad(length: number, width: number): MeshGeometry {

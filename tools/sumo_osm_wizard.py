@@ -419,14 +419,20 @@ def _run_sumo_and_report(
     sumocfg: Path | None = None,
     extra_args: list[str] | None = None,
 ) -> int:
+    # Always run SUMO Krauss physics at <= 0.5s (tau=1.0s) to prevent numerical collisions,
+    # while sampling FCD output at the requested step_length via --fcd-output.period.
+    phys_step = min(0.5, step_length)
+    fcd_period_args = ["--device.fcd.period", str(step_length)] if step_length > phys_step else []
+
     if sumocfg is not None:
         cmd = [
             sumo_bin,
             "-c", str(sumocfg.resolve()),
             "--end", str(end),
-            "--step-length", str(step_length),
+            "--step-length", str(phys_step),
             "--seed", str(seed),
             "--fcd-output", str(fcd_path),
+            *fcd_period_args,
             "--collision.action", "warn",
             "--no-step-log", "true",
         ]
@@ -438,9 +444,10 @@ def _run_sumo_and_report(
             "-r", ",".join(str(r) for r in route_files),
             "--begin", "0",
             "--end", str(end),
-            "--step-length", str(step_length),
+            "--step-length", str(phys_step),
             "--seed", str(seed),
             "--fcd-output", str(fcd_path),
+            *fcd_period_args,
             "--collision.action", "warn",
             "--no-step-log", "true",
             "--ignore-route-errors", "true",
