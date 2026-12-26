@@ -22,6 +22,7 @@ import {
 } from './basemapAdapter';
 import { getVehicleClassRgb, sampleSpeedColorRgb, THEME_META } from './palettes';
 import { loadGlbMesh } from './glbLoader';
+import { buildTomTomFlowTileUrl } from './tomtomAdapter';
 import {
   VEHICLE_DOT_RADIUS,
   VEHICLE_LENGTH_M,
@@ -201,6 +202,8 @@ export class SceneController {
     setMapTypeId: (id: string) => void;
   } | null = null;
   private gmapsEnabled = false;
+  private tomtomEnabled = false;
+  private tomtomApiKey: string | null = null;
 
   private readonly frameDeltasMs: number[] = [];
   private lastFrameTimestamp = 0;
@@ -214,6 +217,7 @@ export class SceneController {
   private destroyed = false;
 
   private readonly handleMapErrorBound: (ev: MapErrorEvent) => void;
+  private readonly handleStyleLoadBound: () => void;
   private readonly handleCameraBound: () => void;
   private readonly handleUserInteractBound: () => void;
   private readonly handleContextLostBound: (ev: Event) => void;
@@ -252,6 +256,7 @@ export class SceneController {
     this.currentLod = this.map.getZoom() >= LOD_ENTER_3D_ZOOM ? '3d' : 'dots';
 
     this.handleMapErrorBound = (ev) => this.handleMapError(ev);
+    this.handleStyleLoadBound = () => this.syncTomTomLayer();
     this.handleCameraBound = () => this.handleCameraMove();
     this.handleUserInteractBound = () => {
       this.stopOrbit();
@@ -272,6 +277,7 @@ export class SceneController {
     };
 
     this.map.on('error', this.handleMapErrorBound);
+    this.map.on('style.load', this.handleStyleLoadBound);
     this.map.on('zoom', this.handleCameraBound);
     this.map.on('move', this.handleCameraBound);
     this.map.on('dragstart', this.handleUserInteractBound);
@@ -412,6 +418,47 @@ export class SceneController {
     // Google Maps JS API zoom level is +1 relative to MapLibre 512px tile zoom
     this.gmapsMap.setZoom(this.map.getZoom() + 1);
     this.gmapsMap.setHeading?.(this.map.getBearing());
+  }
+
+  setTomTomTrafficEnabled(enabled: boolean, apiKey?: string): boolean {
+    const trimmed = apiKey?.trim() || null;
+    this.tomtomEnabled = enabled && Boolean(trimmed);
+    this.tomtomApiKey = trimmed;
+    this.syncTomTomLayer();
+    return this.tomtomEnabled;
+  }
+
+  private syncTomTomLayer(): void {
+    if (this.destroyed || !this.map.isStyleLoaded()) return;
+    const layerId = 'tomtom-traffic-flow-layer';
+    const sourceId = 'tomtom-traffic-flow';
+
+    if (!this.tomtomEnabled || !this.tomtomApiKey) {
+      if (this.map.getLayer(layerId)) {
+        this.map.removeLayer(layerId);
+      }
+      if (this.map.getSource(sourceId)) {
+        this.map.removeSource(sourceId);
+      }
+      return;
+    }
+
+    if (!this.map.getSource(sourceId)) {
+      this.map.addSource(sourceId, {
+        type: 'raster',
+        tiles: [buildTomTomFlowTileUrl(this.tomtomApiKey)],
+        tileSize: 256,
+        maxzoom: 22,
+      });
+    }
+    if (!this.map.getLayer(layerId)) {
+      this.map.addLayer({
+        id: layerId,
+        type: 'raster',
+        source: sourceId,
+        paint: { 'raster-opacity': 0.72 },
+      });
+    }
   }
 
   loadBundle(bundle: SumoVizBundle, fitCamera = true): void {
@@ -661,6 +708,7 @@ export class SceneController {
     canvas.removeEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
 
     this.map.off('error', this.handleMapErrorBound);
+    this.map.off('style.load', this.handleStyleLoadBound);
     this.map.off('zoom', this.handleCameraBound);
     this.map.off('move', this.handleCameraBound);
     this.map.off('dragstart', this.handleUserInteractBound);
@@ -699,6 +747,7 @@ export class SceneController {
 
   private handleMapError(ev: MapErrorEvent): void {
     if (this.destroyed || this.circuitTripped || this.theme === 'blueprint') return;
+    if ((ev as { sourceId?: string }).sourceId === 'tomtom-traffic-flow') return;
     const rawMsg = ev.error?.message ?? 'Tile request error';
     const isTileOrNetwork =
       Boolean((ev as { sourceId?: string }).sourceId) ||

@@ -50,6 +50,7 @@ jobs:
       - name: Build static site
         env:
           VITE_GOOGLE_MAPS_DEMO_KEY: ${{ secrets.VITE_GOOGLE_MAPS_DEMO_KEY }}
+          VITE_TOMTOM_API_FREE: ${{ secrets.TOMTOM_API_FREE }}
         run: npm run build
 
       - name: Configure GitHub Pages

@@ -28,6 +28,7 @@ import {
   saveBasemapConfig,
   type BasemapConfig,
 } from './render/basemapAdapter';
+import { fetchTomTomLiveFlow, getEmbeddedTomTomKey } from './render/tomtomAdapter';
 import {
   CITY_PRESETS,
   type OsmWizardRecipe,
@@ -83,6 +84,8 @@ class SumoLensApp {
   private dragDepth = 0;
   private needsRender = true;
   private lockedWizardCenter: [number, number] | null = null;
+  private tomtomActive = false;
+  private tomtomReqSeq = 0;
 
   constructor() {
     const root = document.getElementById('app');
@@ -105,6 +108,7 @@ class SumoLensApp {
         onSelectVariant: (v) => this.selectVariant(v),
         onThemeChange: (t) => this.setTheme(t),
         onSelectMapLayer: (layer) => this.selectMapLayer(layer),
+        onToggleTomTomTraffic: (enabled) => this.toggleTomTomTraffic(enabled),
         onSelectDimension: (dim) => this.setCameraPreset(dim === '3d' ? 'hero' : 'plan'),
         onToggleFollow: () => this.toggleFollowVehicle(),
         onTogglePlay: () => this.togglePlay(),
@@ -650,6 +654,76 @@ class SumoLensApp {
           sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Maps underlay failed.')
         );
       });
+  }
+
+  private toggleTomTomTraffic(enabled: boolean): void {
+    const key = getEmbeddedTomTomKey();
+    if (enabled && !key) {
+      this.tomtomActive = false;
+      this.shell.showNotice('Set TOMTOM_API_FREE in GitHub Secrets to enable live traffic.');
+      this.shell.setTomTomActive(false);
+      return;
+    }
+
+    const ok = this.scene.setTomTomTrafficEnabled(enabled, key);
+    this.tomtomActive = ok;
+    this.shell.setTomTomActive(ok);
+
+    if (!ok) {
+      this.tomtomReqSeq++;
+      this.shell.setLiveFlowReadout('—');
+      this.shell.showNotice('TomTom live traffic flow disabled.');
+      return;
+    }
+
+    if (this.activeBundle.manifest.coordMode !== 'wgs84') {
+      this.shell.setLiveFlowReadout('Local XY (no geo)');
+      this.shell.showNotice('TomTom live traffic overlay enabled (Local XY scenario has no WGS84 benchmark).');
+      return;
+    }
+
+    if (key) {
+      void this.refreshTomTomBenchmark(key);
+    }
+  }
+
+  private async refreshTomTomBenchmark(apiKey: string): Promise<void> {
+    const reqSeq = ++this.tomtomReqSeq;
+    const { originLat, originLon } = this.activeBundle.manifest;
+    this.shell.setLiveFlowReadout('Fetching…');
+    try {
+      const flow = await fetchTomTomLiveFlow(originLat, originLon, apiKey);
+      if (reqSeq !== this.tomtomReqSeq || !this.tomtomActive) return;
+      if (!flow) {
+        this.shell.setLiveFlowReadout('No segment data');
+        this.shell.showNotice('TomTom live traffic overlay enabled (no flow segment data at origin).');
+        return;
+      }
+
+      const confPct = flow.confidence <= 1 ? Math.round(flow.confidence * 100) : Math.round(flow.confidence);
+      const closureTag = flow.roadClosure ? ' · CLOSED' : '';
+      this.shell.setLiveFlowReadout(
+        `${Math.round(flow.currentSpeedKmh)} / ${Math.round(flow.freeFlowSpeedKmh)} km/h (conf ${confPct}%)${closureTag}`
+      );
+
+      const simKpis =
+        this.activeVariant === 'intervention' && this.interventionKpis
+          ? this.interventionKpis
+          : this.baselineKpis;
+      const simSpeedKmh = this.liveSpeedKmh > 0 ? this.liveSpeedKmh : simKpis.spaceMeanSpeedKmh;
+      const deltaKmh = simSpeedKmh - flow.currentSpeedKmh;
+      const deltaSign = deltaKmh >= 0 ? '+' : '';
+      this.shell.showNotice(
+        `TomTom Live: ${flow.currentSpeedKmh.toFixed(0)} km/h (free ${flow.freeFlowSpeedKmh.toFixed(0)}) vs Sim: ${simSpeedKmh.toFixed(1)} km/h (${deltaSign}${deltaKmh.toFixed(1)} km/h)`,
+        6000
+      );
+    } catch (err) {
+      if (reqSeq !== this.tomtomReqSeq || !this.tomtomActive) return;
+      this.shell.setLiveFlowReadout('Unavailable');
+      this.shell.showNotice(
+        `TomTom live overlay enabled (${sanitizeErrorMessage(err instanceof Error ? err.message : 'live flow fetch failed')}).`
+      );
+    }
   }
 
   private cycleTheme(): void {

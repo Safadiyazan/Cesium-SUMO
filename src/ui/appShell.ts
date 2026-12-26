@@ -64,6 +64,7 @@ export interface AppShellCallbacks {
   onSelectVariant: (variant: 'baseline' | 'intervention') => void;
   onThemeChange: (theme: ThemeId) => void;
   onSelectMapLayer: (layer: MapLayerId) => void;
+  onToggleTomTomTraffic: (enabled: boolean) => void;
   onSelectDimension: (dim: '3d' | '2d') => void;
   onToggleFollow: () => void;
   onTogglePlay: () => void;
@@ -140,8 +141,10 @@ export class AppShell {
 
   private readonly dimBtns: Map<'3d' | '2d', HTMLButtonElement> = new Map();
   private readonly mapLayerBtns: Map<MapLayerId, HTMLButtonElement> = new Map();
+  private readonly tomtomBtn: HTMLButtonElement;
   private activeMapLayer: MapLayerId = 'paper';
   private gmapsActive = false;
+  private tomtomActive = false;
   private readonly playBtn: HTMLButtonElement;
   private readonly scrubber: HTMLInputElement;
   private readonly scrubberStart: HTMLSpanElement;
@@ -181,6 +184,7 @@ export class AppShell {
   private readonly diagLod: HTMLSpanElement;
   private readonly diagFrameMs: HTMLSpanElement;
   private readonly diagTeleports: HTMLSpanElement;
+  private readonly diagLiveFlow: HTMLSpanElement;
 
   private readonly loadModal: HTMLDivElement;
   private readonly loadTabBtns: Map<string, HTMLButtonElement> = new Map();
@@ -521,6 +525,16 @@ export class AppShell {
       stylePill.appendChild(b);
     }
 
+    this.tomtomBtn = el('button', 'ge-btn', 'Live');
+    this.tomtomBtn.id = 'btn-layer-tomtom';
+    this.tomtomBtn.type = 'button';
+    this.tomtomBtn.title = 'Toggle real-world TomTom live traffic flow';
+    this.tomtomBtn.setAttribute('aria-label', 'Toggle real-world TomTom live traffic flow');
+    this.tomtomBtn.setAttribute('aria-pressed', 'false');
+    stylePillBtn(this.tomtomBtn);
+    this.tomtomBtn.addEventListener('click', () => this.cb.onToggleTomTomTraffic(!this.tomtomActive));
+    stylePill.appendChild(this.tomtomBtn);
+
     // 3. Camera pill (Street | Orbit | Follow | Reset)
     const camPill = el('div', 'ge-pill float-surface');
     camPill.setAttribute('role', 'group');
@@ -658,6 +672,7 @@ export class AppShell {
     this.diagLod = makeDiagRow('LOD');
     this.diagFrameMs = makeDiagRow('P95 Frame');
     this.diagTeleports = makeDiagRow('Teleports');
+    this.diagLiveFlow = makeDiagRow('Live Flow (TomTom)');
 
     drawerBody.append(this.provenanceBadge, kpiGrid, haltGroup, this.compareSection, diagSection);
     this.inspectorDrawer.append(drawerHeader, drawerBody);
@@ -1504,6 +1519,15 @@ export class AppShell {
     } else {
       this.setMapLayerActive(this.currentTheme);
     }
+  }
+
+  setTomTomActive(active: boolean): void {
+    this.tomtomActive = active;
+    this.tomtomBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+
+  setLiveFlowReadout(text: string): void {
+    this.diagLiveFlow.textContent = text;
   }
 
   setColorMode(mode: ColorMode): void {
