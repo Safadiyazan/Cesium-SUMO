@@ -100,6 +100,8 @@ interface SignalDatum {
 interface StopLineDatum {
   path: [number, number, number][];
   axis: 0 | 1;
+  tlId?: string;
+  linkIndex?: number;
 }
 
 interface ParkDatum {
@@ -188,6 +190,7 @@ export class SceneController {
   private gridLines: GridLineDatum[] = [];
   private staticLayers: Layer[] = [];
   private activeMeshes: Record<VehicleTypeCode, MeshGeometry> = { ...VEHICLE_MESHES };
+  private tlLogics: Record<string, { duration: number; state: string }[]> = {};
   private simTimeSec = 0;
 
   private gmapsDiv: HTMLDivElement | null = null;
@@ -206,6 +209,8 @@ export class SceneController {
   private circuitTripped = false;
   private orbitRafId: number | null = null;
   private lastOrbitTs = 0;
+  private followedVehId: number | null = null;
+  private followEaseUntil = 0;
   private destroyed = false;
 
   private readonly handleMapErrorBound: (ev: MapErrorEvent) => void;
@@ -248,7 +253,10 @@ export class SceneController {
 
     this.handleMapErrorBound = (ev) => this.handleMapError(ev);
     this.handleCameraBound = () => this.handleCameraMove();
-    this.handleUserInteractBound = () => this.stopOrbit();
+    this.handleUserInteractBound = () => {
+      this.stopOrbit();
+      this.followedVehId = null;
+    };
     this.handleContextLostBound = (ev) => {
       ev.preventDefault();
       this.stopOrbit();
@@ -325,7 +333,11 @@ export class SceneController {
     this.pushLayers();
   }
 
-  async setGoogleMapsJsEnabled(enabled: boolean, apiKey?: string): Promise<boolean> {
+  async setGoogleMapsJsEnabled(
+    enabled: boolean,
+    apiKey?: string,
+    mapType: 'roadmap' | 'satellite' = 'roadmap'
+  ): Promise<boolean> {
     if (this.destroyed) return false;
     if (!enabled) {
       this.gmapsEnabled = false;
@@ -367,17 +379,16 @@ export class SceneController {
         center: { lat: c.lat, lng: c.lng },
         zoom: this.map.getZoom() + 1,
         isFractionalZoomEnabled: true,
-        mapTypeId: this.theme === 'slate' ? 'satellite' : 'roadmap',
+        mapTypeId: mapType,
         disableDefaultUI: true,
         gestureHandling: 'none',
         keyboardShortcuts: false,
       });
-    } else if (this.gmapsMap) {
-      this.gmapsMap.setMapTypeId(this.theme === 'slate' ? 'satellite' : 'roadmap');
     }
+    this.gmapsMap?.setMapTypeId(mapType);
     this.gmapsEnabled = true;
     this.stopOrbit();
-    // Lock to strict 2D top-down plan view so Google Maps raster/roadmap tiles align 1:1 with deck.gl
+    // Lock to strict 2D top-down plan view so raster/roadmap tiles align 1:1 with overlay layers
     this.map.setStyle({ version: 8, name: 'Transparent Overlay', sources: {}, layers: [] });
     this.map.setPitch(0);
     this.map.setBearing(0);
@@ -419,6 +430,14 @@ export class SceneController {
         ? bundle.manifest.freeFlowSpeedMps
         : 13.89;
 
+    const networkExt = bundle.manifest.network as
+      | (NonNullable<SumoVizBundle['manifest']['network']> & {
+          tlLogics?: Record<string, { duration: number; state: string }[]>;
+        })
+      | undefined;
+    this.tlLogics = networkExt?.tlLogics ?? {};
+    this.followedVehId = null;
+
     this.boundsMeters = this.computeMeterBounds(bundle);
     this.lanePaths = this.buildLanePathData(bundle);
     this.junctionPolygons = this.buildJunctionData(bundle);
@@ -456,12 +475,63 @@ export class SceneController {
     this.lastFrameTimestamp = now;
 
     this.vehicles = vehicles;
+    if (this.followedVehId !== null && vehicles.length > 0) {
+      let target = vehicles.find((v) => v.vehId === this.followedVehId);
+      if (!target) {
+        const moving = vehicles.filter((v) => v.speedMps > 0.5);
+        const pool = moving.length > 0 ? moving : vehicles;
+        target = pool[Math.floor(Math.random() * pool.length)];
+        this.followedVehId = target.vehId;
+      }
+      if (now >= this.followEaseUntil) {
+        const [lon, lat] = metersToLonLat(target.dx, target.dy, this.anchorLon, this.anchorLat);
+        this.map.jumpTo({
+          center: [lon, lat],
+          bearing: this.gmapsEnabled ? 0 : target.headingDeg * 0.25,
+        });
+      }
+    }
     this.frameSeq++;
     this.pushLayers();
   }
 
+  toggleFollowRandomVehicle(): { active: boolean; vehId: number | null } {
+    if (this.destroyed) return { active: false, vehId: null };
+    if (this.followedVehId !== null) {
+      this.followedVehId = null;
+      return { active: false, vehId: null };
+    }
+    const moving = this.vehicles.filter((v) => v.speedMps > 0.5);
+    const pool = moving.length > 0 ? moving : this.vehicles;
+    if (pool.length === 0) {
+      return { active: false, vehId: null };
+    }
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    this.followedVehId = picked.vehId;
+    this.stopOrbit();
+    const [lon, lat] = metersToLonLat(picked.dx, picked.dy, this.anchorLon, this.anchorLat);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.followEaseUntil = now + 450;
+    if (!this.gmapsEnabled) {
+      this.map.easeTo({
+        center: [lon, lat],
+        zoom: 17.5,
+        pitch: 58,
+        bearing: picked.headingDeg * 0.25,
+        duration: 450,
+      });
+    } else {
+      this.map.easeTo({
+        center: [lon, lat],
+        duration: 350,
+      });
+    }
+    return { active: true, vehId: picked.vehId };
+  }
+
   setCameraPreset(preset: CameraPreset): void {
     if (this.destroyed) return;
+    this.followedVehId = null;
     if (this.gmapsEnabled && preset !== 'plan') {
       void this.setGoogleMapsJsEnabled(false);
       this.onNotice?.('Switched to OpenFreeMap 3D for tilted 3D view (Google Maps is 2D plan-only).', 'info');
@@ -558,6 +628,7 @@ export class SceneController {
 
   flyToLngLat(lon: number, lat: number, zoom = 15.8, pitch = 18): void {
     this.stopOrbit();
+    this.followedVehId = null;
     this.map.easeTo({
       center: [lon, lat],
       zoom,
@@ -583,6 +654,7 @@ export class SceneController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stopOrbit();
+    this.followedVehId = null;
 
     const canvas = this.map.getCanvas();
     canvas.removeEventListener('webglcontextlost', this.handleContextLostBound, false);
@@ -855,12 +927,15 @@ export class SceneController {
       if (pts.length < 4) continue;
       const p0 = metersToLonLat(pts[0], pts[1], this.anchorLon, this.anchorLat);
       const p1 = metersToLonLat(pts[2], pts[3], this.anchorLon, this.anchorLat);
+      const slExt = sl as typeof sl & { tlId?: string; linkIndex?: number };
       out.push({
         path: [
           [p0[0], p0[1], 0.4],
           [p1[0], p1[1], 0.4],
         ],
         axis: sl.axis === 1 ? 1 : 0,
+        tlId: slExt.tlId,
+        linkIndex: slExt.linkIndex,
       });
     }
     return out;
@@ -1080,24 +1155,47 @@ export class SceneController {
     const layers: Layer[] = [...this.staticLayers];
 
     if (this.stopLines.length > 0) {
-      // 64s traffic-signal cycle: 28s Green -> 4s Amber -> 32s Red (N/S & E/W orthogonal phases)
+      // 64s fallback cycle: 28s Green -> 4s Amber -> 32s Red (orthogonal phases)
       const cycle = ((this.simTimeSec % 64) + 64) % 64;
       const greenRgba: [number, number, number, number] = meta.isDark ? [129, 201, 149, 245] : [19, 115, 51, 245];
       const amberRgba: [number, number, number, number] = meta.isDark ? [253, 214, 99, 245] : [227, 116, 0, 245];
       const redRgba: [number, number, number, number] = meta.isDark ? [242, 139, 130, 245] : [165, 14, 14, 245];
-      const phaseColor = (axis: 0 | 1): [number, number, number, number] => {
-        const t = axis === 0 ? cycle : (cycle + 32) % 64;
+      const resolveStopLineColor = (d: StopLineDatum): [number, number, number, number] => {
+        const phases = d.tlId ? this.tlLogics[d.tlId] : undefined;
+        if (d.tlId && d.linkIndex !== undefined && phases && phases.length > 0) {
+          let totalDur = 0;
+          for (let i = 0; i < phases.length; i++) {
+            totalDur += phases[i].duration;
+          }
+          if (totalDur > 0) {
+            const t = ((this.simTimeSec % totalDur) + totalDur) % totalDur;
+            let acc = 0;
+            let activePhase = phases[phases.length - 1];
+            for (let i = 0; i < phases.length; i++) {
+              acc += phases[i].duration;
+              if (t < acc) {
+                activePhase = phases[i];
+                break;
+              }
+            }
+            const ch = activePhase.state[d.linkIndex];
+            if (ch === 'G' || ch === 'g') return greenRgba;
+            if (ch === 'y' || ch === 'Y') return amberRgba;
+            return redRgba;
+          }
+        }
+        const t = d.axis === 0 ? cycle : (cycle + 32) % 64;
         if (t < 28) return greenRgba;
         if (t < 32) return amberRgba;
         return redRgba;
       };
-      const phaseBucket = Math.floor(cycle);
+      const phaseBucket = Math.floor(this.simTimeSec * 2);
       layers.push(
         new PathLayer<StopLineDatum>({
           id: 'sumo-stop-lines',
           data: this.stopLines,
           getPath: (d) => d.path,
-          getColor: (d) => phaseColor(d.axis),
+          getColor: resolveStopLineColor,
           getWidth: 0.72,
           widthUnits: 'meters',
           widthMinPixels: 2.5,
@@ -1122,10 +1220,19 @@ export class SceneController {
       };
     }
 
-    const resolveColor = (d: PositionedVehicle): [number, number, number] =>
-      this.colorMode === 'speed'
+    const resolveColor = (d: PositionedVehicle): [number, number, number] => {
+      if (d.vType === 4) {
+        return meta.isDark ? [91, 185, 116] : [13, 101, 45];
+      }
+      if (d.vType === 5) {
+        return this.colorMode === 'type'
+          ? (meta.isDark ? [242, 139, 130] : [165, 14, 14])
+          : sampleSpeedColorRgb(d.speedRatio, this.theme);
+      }
+      return this.colorMode === 'speed'
         ? sampleSpeedColorRgb(d.speedRatio, this.theme)
         : getVehicleClassRgb(d.vType, this.theme);
+    };
 
     if (this.currentLod === '3d') {
       const buckets: Record<VehicleTypeCode, PositionedVehicle[]> = {
@@ -1155,13 +1262,14 @@ export class SceneController {
       ];
 
       for (const code of VEHICLE_TYPE_CODES) {
+        const meshScale = code === 4 ? 1.45 : 1;
         if (buckets[code].length > 0) {
           layers.push(
             new SimpleMeshLayer<PositionedVehicle>({
               id: `sumo-vehicle-shadows-${code}`,
               data: buckets[code],
               mesh: VEHICLE_SHADOW_MESHES[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
-              sizeScale: 1,
+              sizeScale: meshScale,
               getPosition: (d) => [d.lon, d.lat, 0.44],
               getOrientation: (d) => [0, -d.headingDeg, 0],
               getColor: shadowColor,
@@ -1180,9 +1288,9 @@ export class SceneController {
           new SimpleMeshLayer<PositionedVehicle>({
             id: `sumo-vehicles-${code}`,
             data: buckets[code],
-            // luma.gl Geometry wraps bare Uint16Array indices at runtime; SimpleMeshLayer's TS Mesh type expects MeshAttribute
+            // Geometry wrapper expects MeshAttribute typing
             mesh: this.activeMeshes[code] as unknown as SimpleMeshLayerProps<PositionedVehicle>['mesh'],
-            sizeScale: 1,
+            sizeScale: meshScale,
             getPosition: (d) => [d.lon, d.lat, 0.48],
             getOrientation: (d) => [0, -d.headingDeg, 0],
             getColor: resolveColor,
@@ -1213,7 +1321,7 @@ export class SceneController {
           id: 'sumo-vehicle-dots',
           data: centeredDots,
           getPosition: (d) => [d.lon, d.lat, 0.45],
-          getRadius: (d) => VEHICLE_DOT_RADIUS[d.vType],
+          getRadius: (d) => (d.vType === 4 ? VEHICLE_DOT_RADIUS[d.vType] * 1.45 : VEHICLE_DOT_RADIUS[d.vType]),
           radiusUnits: 'meters',
           radiusMinPixels: 2.5,
           radiusMaxPixels: 14,

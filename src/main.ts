@@ -40,7 +40,7 @@ import {
 } from './core/osmWizard';
 import { decodeSumoViz } from './core/sumoviz';
 import { SceneController } from './render/sceneController';
-import { AppShell, type WizardDraft } from './ui/appShell';
+import { AppShell, type MapLayerId, type WizardDraft } from './ui/appShell';
 
 interface WorkerResponse {
   type: 'progress' | 'done' | 'error';
@@ -104,21 +104,9 @@ class SumoLensApp {
       {
         onSelectVariant: (v) => this.selectVariant(v),
         onThemeChange: (t) => this.setTheme(t),
-        onToggleGoogleMaps: (enabled) => {
-          const key = loadBasemapConfig().apiKey?.trim() || getEmbeddedGoogleDemoKey();
-          void this.scene
-            .setGoogleMapsJsEnabled(enabled, key)
-            .then((ok) => {
-              this.shell.setGoogleMapsActive(ok);
-              if (ok) this.shell.showNotice('Google Maps JS underlay enabled.');
-            })
-            .catch((err) => {
-              this.shell.setGoogleMapsActive(false);
-              this.shell.showNotice(
-                sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Maps underlay failed.')
-              );
-            });
-        },
+        onSelectMapLayer: (layer) => this.selectMapLayer(layer),
+        onSelectDimension: (dim) => this.setCameraPreset(dim === '3d' ? 'hero' : 'plan'),
+        onToggleFollow: () => this.toggleFollowVehicle(),
         onTogglePlay: () => this.togglePlay(),
         onStep: (delta) => this.stepFrames(delta),
         onScrub: (sec) => this.scrubTo(sec),
@@ -127,7 +115,7 @@ class SumoLensApp {
         },
         onColorModeChange: (mode) => this.setColorMode(mode),
         onCameraPreset: (preset) => this.setCameraPreset(preset),
-        onResetCamera: () => this.scene.resetView(),
+        onResetCamera: () => this.resetCamera(),
         onHaltingThresholdChange: (mps) => this.setHaltingThreshold(mps),
         onLoadDemo: (id) => this.loadDemo(id),
         onLoadRealSample: () => void this.loadRealSample(),
@@ -312,9 +300,13 @@ class SumoLensApp {
         case 'L':
           this.shell.openLoadModal('files');
           break;
+        case 'f':
+        case 'F':
+          this.toggleFollowVehicle();
+          break;
         case 'r':
         case 'R':
-          this.scene.resetView();
+          this.resetCamera();
           break;
         case 'i':
         case 'I':
@@ -379,8 +371,14 @@ class SumoLensApp {
     );
 
     this.scene.loadBundle(this.activeBundle, resetCamera);
-    if (resetCamera && pair.cameraHint) {
-      this.scene.setCameraPreset('hero');
+    if (resetCamera) {
+      if (pair.cameraHint) {
+        this.scene.setCameraPreset('hero');
+      }
+      const in2d = this.scene.isGoogleMapsEnabled();
+      this.shell.setDimensionActive(in2d ? '2d' : '3d');
+      this.shell.setCameraPresetActive(in2d ? 'plan' : 'hero');
+      this.shell.setFollowActive(false);
     }
     this.needsRender = true;
     this.renderSimulationFrame();
@@ -455,8 +453,8 @@ class SumoLensApp {
       const paired = pairSumoVizBundles([baseBundle, intvBundle]);
       const pair: ScenarioPair = {
         id: 'zurich-real-osm',
-        label: 'Zurich, Switzerland — Real OSM SUMO 1.18',
-        subtitle: '1,473 lanes · 497 crosswalks · 12 signals · 0 col',
+        label: 'Zurich, Switzerland — 1h Peak (Real OSM)',
+        subtitle: '3,600s · 7.7K agents · 4.7M records · 12 real TLS',
         defaultTheme: 'paper',
         baseline: paired.baseline,
         intervention: paired.intervention,
@@ -516,7 +514,7 @@ class SumoLensApp {
       this.lockedWizardCenter = null;
       this.scene.setSelectionBbox(null);
       if (this.activeBundle.manifest.coordMode === 'wgs84') {
-        this.scene.setCameraPreset('hero');
+        this.setCameraPreset('hero');
       }
       return;
     }
@@ -619,6 +617,41 @@ class SumoLensApp {
     this.renderSimulationFrame();
   }
 
+  private selectMapLayer(layer: MapLayerId): void {
+    if (layer === 'paper' || layer === 'slate' || layer === 'blueprint') {
+      if (this.scene.isGoogleMapsEnabled()) {
+        void this.scene.setGoogleMapsJsEnabled(false);
+      }
+      this.setTheme(layer);
+      this.shell.setMapLayerActive(layer);
+      return;
+    }
+
+    const key = loadBasemapConfig().apiKey?.trim() || getEmbeddedGoogleDemoKey();
+    const mapType = layer === 'satellite' ? 'satellite' : 'roadmap';
+    void this.scene
+      .setGoogleMapsJsEnabled(true, key, mapType)
+      .then((ok) => {
+        if (ok) {
+          this.shell.setDimensionActive('2d');
+          this.shell.setMapLayerActive(layer);
+          this.shell.showNotice(
+            layer === 'satellite'
+              ? 'Google Satellite (2D) underlay enabled.'
+              : 'Google Maps (2D) underlay enabled.'
+          );
+        } else {
+          this.shell.setMapLayerActive(this.theme);
+        }
+      })
+      .catch((err) => {
+        this.shell.setMapLayerActive(this.theme);
+        this.shell.showNotice(
+          sanitizeErrorMessage(err instanceof Error ? err.message : 'Google Maps underlay failed.')
+        );
+      });
+  }
+
   private cycleTheme(): void {
     const order: ThemeId[] = ['paper', 'slate', 'blueprint'];
     const next = order[(order.indexOf(this.theme) + 1) % order.length];
@@ -634,8 +667,30 @@ class SumoLensApp {
 
   private setCameraPreset(preset: CameraPreset): void {
     this.shell.setCameraPresetActive(preset);
+    this.shell.setDimensionActive(preset === 'plan' ? '2d' : '3d');
     this.scene.setCameraPreset(preset);
     this.shell.setGoogleMapsActive(this.scene.isGoogleMapsEnabled());
+  }
+
+  private resetCamera(): void {
+    this.scene.resetView();
+    this.shell.setDimensionActive('3d');
+    this.shell.setCameraPresetActive('hero');
+    this.shell.setFollowActive(false);
+    this.shell.setGoogleMapsActive(this.scene.isGoogleMapsEnabled());
+  }
+
+  private toggleFollowVehicle(): void {
+    const { active, vehId } = this.scene.toggleFollowRandomVehicle();
+    this.shell.setFollowActive(active);
+    if (active) {
+      if (!this.scene.isGoogleMapsEnabled()) {
+        this.shell.setDimensionActive('3d');
+      }
+      this.shell.showNotice(vehId !== null ? `Following vehicle #${vehId}` : 'Following random vehicle');
+    } else {
+      this.shell.showNotice('Stopped following vehicle');
+    }
   }
 
   private togglePlay(): void {
@@ -698,8 +753,11 @@ class SumoLensApp {
       .setGoogleMapsJsEnabled(true, key)
       .then((ok) => {
         this.shell.setGoogleMapsActive(ok);
-        if (ok && notify) {
-          this.shell.showNotice('Connected Google Maps JS underlay.');
+        if (ok) {
+          this.shell.setDimensionActive('2d');
+          if (notify) {
+            this.shell.showNotice('Connected Google Maps JS underlay.');
+          }
         }
       })
       .catch((err) => {

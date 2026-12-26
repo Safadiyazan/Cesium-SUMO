@@ -24,11 +24,18 @@ export interface NetworkSignal {
   dy: number;
 }
 
+export interface TlPhase {
+  duration: number;
+  state: string;
+}
+
 export interface NetworkStopLine {
   /** Two endpoints of the stop-line bar in local meters: [x0, y0, x1, y1] */
   pts: number[];
   /** Approach axis group: 0 = N/S, 1 = E/W (alternates signal phases) */
   axis: 0 | 1;
+  tlId?: string;
+  linkIndex?: number;
 }
 
 export interface NetworkPark {
@@ -99,6 +106,7 @@ export interface SumoVizManifest {
     crosswalks?: NetworkCrosswalk[];
     signals?: NetworkSignal[];
     stopLines?: NetworkStopLine[];
+    tlLogics?: Record<string, TlPhase[]>;
     parks?: NetworkPark[];
   };
 }

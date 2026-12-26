@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import gzip
 import io
 import json
@@ -31,6 +31,14 @@ import struct
 import sys
 from typing import Callable, Optional
 import xml.etree.ElementTree as ET
+
+try:
+    from sumo_net_patcher import clean_polygon, clean_polyline, normalize_tl_phases
+except ImportError:
+    _tools_dir = str(Path(__file__).resolve().parent)
+    if _tools_dir not in sys.path:
+        sys.path.insert(0, _tools_dir)
+    from sumo_net_patcher import clean_polygon, clean_polyline, normalize_tl_phases
 
 SUMOVIZ_MAGIC = b"SVIZ"
 SUMOVIZ_SCHEMA_VERSION = 1
@@ -241,6 +249,7 @@ class NetData:
     crosswalks: list[dict[str, object]]
     signals: list[dict[str, float]]
     stop_lines: list[dict[str, object]]
+    tl_logics: dict[str, list[dict[str, object]]] = field(default_factory=dict)
 
 
 def _build_utm_wgs84_projector(
@@ -391,11 +400,15 @@ def parse_net_xml(net_path: Path) -> NetData:
     raw_crosswalks: list[tuple[list[tuple[float, float]], Optional[float]]] = []
     raw_signals: list[tuple[float, float]] = []
     raw_junctions: list[list[tuple[float, float]]] = []
+    tl_logics: dict[str, list[dict[str, object]]] = {}
+    lane_to_tl: dict[str, tuple[str, int]] = {}
 
     raw_fh, safe_stream = _open_xml_safe(net_path)
     try:
         in_internal_edge = False
         in_crossing_edge = False
+        current_tl_id: Optional[str] = None
+        current_tl_phases: list[tuple[float, str]] = []
         root: Optional[ET.Element] = None
         for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
             if root is None and event == "start":
@@ -424,6 +437,10 @@ def parse_net_xml(net_path: Path) -> NetData:
                     fn = elem.attrib.get("function", "")
                     in_internal_edge = fn == "internal"
                     in_crossing_edge = fn == "crossing"
+                elif tag == "tlLogic":
+                    tl_id_attr = elem.attrib.get("id", "").strip()
+                    current_tl_id = tl_id_attr if tl_id_attr else None
+                    current_tl_phases = []
                 elif tag == "junction":
                     jtype = elem.attrib.get("type", "")
                     if jtype == "traffic_light":
@@ -503,6 +520,42 @@ def parse_net_xml(net_path: Path) -> NetData:
                     elem.clear()
                     if root is not None:
                         root.clear()
+                elif tag == "phase":
+                    if current_tl_id is not None:
+                        dur_s = elem.attrib.get("duration")
+                        state_s = elem.attrib.get("state", "")
+                        if dur_s is not None:
+                            try:
+                                dur_val = float(dur_s)
+                                current_tl_phases.append((dur_val, state_s))
+                            except ValueError:
+                                pass
+                    elem.clear()
+                elif tag == "tlLogic":
+                    if current_tl_id is not None and current_tl_phases:
+                        normalized_phases = normalize_tl_phases(current_tl_phases)
+                        if normalized_phases:
+                            tl_logics[current_tl_id] = normalized_phases
+                    current_tl_id = None
+                    current_tl_phases = []
+                    elem.clear()
+                    if root is not None:
+                        root.clear()
+                elif tag == "connection":
+                    from_edge = elem.attrib.get("from", "").strip()
+                    from_lane = elem.attrib.get("fromLane", "").strip()
+                    tl_id = elem.attrib.get("tl", "").strip()
+                    link_idx_s = elem.attrib.get("linkIndex", "").strip()
+                    if from_edge and not from_edge.startswith(":") and from_lane and tl_id and link_idx_s:
+                        try:
+                            link_idx = int(link_idx_s)
+                        except ValueError:
+                            link_idx = -1
+                        if link_idx >= 0:
+                            lane_to_tl.setdefault(f"{from_edge}_{from_lane}", (tl_id, link_idx))
+                    elem.clear()
+                    if root is not None:
+                        root.clear()
     finally:
         raw_fh.close()
 
@@ -546,14 +599,18 @@ def parse_net_xml(net_path: Path) -> NetData:
 
     lanes_out: list[dict[str, object]] = []
     for lane_id, coords, width, speed_limit in raw_lanes:
-        pts_flat: list[float] = []
+        proj_pts: list[tuple[float, float]] = []
         for x, y in coords:
             res = _proj_pt(x, y)
             if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
-                pts_flat.append(round(res[0], 3))
-                pts_flat.append(round(res[1], 3))
-        if len(pts_flat) < 4:
+                proj_pts.append(res)
+        cleaned_pts = clean_polyline(proj_pts)
+        if len(cleaned_pts) < 2:
             continue
+        pts_flat: list[float] = []
+        for px, py in cleaned_pts:
+            pts_flat.append(round(px, 3))
+            pts_flat.append(round(py, 3))
         lane_obj: dict[str, object] = {"id": lane_id, "pts": pts_flat}
         if width is not None:
             lane_obj["width"] = width
@@ -563,13 +620,17 @@ def parse_net_xml(net_path: Path) -> NetData:
 
     crosswalks_out: list[dict[str, object]] = []
     for coords, cw_w in raw_crosswalks:
-        pts_flat = []
+        proj_pts = []
         for x, y in coords:
             res = _proj_pt(x, y)
             if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
-                pts_flat.append(round(res[0], 3))
-                pts_flat.append(round(res[1], 3))
-        if len(pts_flat) >= 4:
+                proj_pts.append(res)
+        cleaned_pts = clean_polyline(proj_pts)
+        if len(cleaned_pts) >= 2:
+            pts_flat = []
+            for px, py in cleaned_pts:
+                pts_flat.append(round(px, 3))
+                pts_flat.append(round(py, 3))
             cw_obj: dict[str, object] = {"pts": pts_flat}
             if cw_w is not None:
                 cw_obj["width"] = cw_w
@@ -581,9 +642,41 @@ def parse_net_xml(net_path: Path) -> NetData:
         if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
             signals_out.append({"dx": round(res[0], 2), "dy": round(res[1], 2)})
 
-    # Derive perpendicular stop-line bars for lanes terminating at a signalized junction
+    # Derive perpendicular stop-line bars for lanes controlled by a traffic signal
     stop_lines_out: list[dict[str, object]] = []
-    if signals_out:
+    if lane_to_tl:
+        for lane in lanes_out:
+            lane_id = lane.get("id")
+            if not isinstance(lane_id, str):
+                continue
+            tl_info = lane_to_tl.get(lane_id)
+            if tl_info is None:
+                continue
+            pts = lane.get("pts")
+            if not isinstance(pts, list) or len(pts) < 4:
+                continue
+            ex, ey = float(pts[-2]), float(pts[-1])
+            px, py = float(pts[-4]), float(pts[-3])
+            vx, vy = ex - px, ey - py
+            seg_len = math.hypot(vx, vy)
+            if seg_len < 1e-6:
+                continue
+            ux, uy = vx / seg_len, vy / seg_len
+            # Pull stop line slightly back (0.8m) from junction edge and span lane width perpendicularly
+            w = float(lane.get("width") or 3.2) * 0.48
+            cx, cy = ex - ux * 0.8, ey - uy * 0.8
+            nx, ny = -uy * w, ux * w
+            axis = 0 if abs(uy) >= abs(ux) else 1
+            tl_id, link_idx = tl_info
+            stop_lines_out.append({
+                "pts": [round(cx - nx, 2), round(cy - ny, 2), round(cx + nx, 2), round(cy + ny, 2)],
+                "tlId": tl_id,
+                "linkIndex": link_idx,
+                "axis": axis,
+            })
+            if len(stop_lines_out) >= 1200:
+                break
+    elif signals_out:
         for lane in lanes_out:
             pts = lane.get("pts")
             if not isinstance(pts, list) or len(pts) < 4:
@@ -612,13 +705,17 @@ def parse_net_xml(net_path: Path) -> NetData:
 
     junctions_out: list[dict[str, object]] = []
     for jcoords in raw_junctions:
-        pts_flat = []
+        proj_pts = []
         for x, y in jcoords:
             res = _proj_pt(x, y)
             if res is not None and math.isfinite(res[0]) and math.isfinite(res[1]):
-                pts_flat.append(round(res[0], 2))
-                pts_flat.append(round(res[1], 2))
-        if len(pts_flat) >= 6:
+                proj_pts.append(res)
+        cleaned_poly = clean_polygon(proj_pts)
+        if len(cleaned_poly) >= 3:
+            pts_flat = []
+            for px, py in cleaned_poly:
+                pts_flat.append(round(px, 2))
+                pts_flat.append(round(py, 2))
             junctions_out.append({"pts": pts_flat})
 
     return NetData(
@@ -636,6 +733,7 @@ def parse_net_xml(net_path: Path) -> NetData:
         crosswalks=crosswalks_out,
         signals=signals_out,
         stop_lines=stop_lines_out,
+        tl_logics=tl_logics,
     )
 
 
@@ -703,16 +801,20 @@ def extract_osm_parks(osm_path: Path, origin_lon: float, origin_lat: float, cap:
                     elem.clear()
                 elif tag == "way":
                     if is_park and len(way_refs) >= 4 and len(parks) < cap:
-                        pts_flat: list[float] = []
+                        proj_pts: list[tuple[float, float]] = []
                         step = max(1, len(way_refs) // 32)
                         for r in way_refs[::step]:
                             pt = nodes.get(r)
                             if pt is not None:
                                 dx, dy = lonlat_to_meters(pt[0], pt[1], origin_lon, origin_lat)
                                 if math.isfinite(dx) and math.isfinite(dy):
-                                    pts_flat.append(round(dx, 2))
-                                    pts_flat.append(round(dy, 2))
-                        if len(pts_flat) >= 6:
+                                    proj_pts.append((dx, dy))
+                        cleaned_poly = clean_polygon(proj_pts)
+                        if len(cleaned_poly) >= 3:
+                            pts_flat: list[float] = []
+                            for px, py in cleaned_poly:
+                                pts_flat.append(round(px, 2))
+                                pts_flat.append(round(py, 2))
                             parks.append({"pts": pts_flat})
                     way_refs = []
                     is_park = False
@@ -982,6 +1084,8 @@ def convert_fcd_to_sumoviz(
             net_manifest["signals"] = net_data.signals
         if net_data is not None and net_data.stop_lines:
             net_manifest["stopLines"] = net_data.stop_lines
+        if net_data is not None and net_data.tl_logics:
+            net_manifest["tlLogics"] = net_data.tl_logics
         if osm_path is not None and osm_path.is_file() and coord_mode == "wgs84":
             parks_out = extract_osm_parks(osm_path, origin_lon, origin_lat)
             if parks_out:

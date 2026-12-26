@@ -58,10 +58,14 @@ export interface WizardDraft {
   abCompare: boolean;
 }
 
+export type MapLayerId = 'paper' | 'slate' | 'blueprint' | 'gmaps' | 'satellite';
+
 export interface AppShellCallbacks {
   onSelectVariant: (variant: 'baseline' | 'intervention') => void;
   onThemeChange: (theme: ThemeId) => void;
-  onToggleGoogleMaps: (enabled: boolean) => void;
+  onSelectMapLayer: (layer: MapLayerId) => void;
+  onSelectDimension: (dim: '3d' | '2d') => void;
+  onToggleFollow: () => void;
   onTogglePlay: () => void;
   onStep: (deltaFrames: number) => void;
   onScrub: (timeSec: number) => void;
@@ -134,8 +138,9 @@ export class AppShell {
   private readonly btnIntervention: HTMLButtonElement;
   private readonly deltaPill: HTMLDivElement;
 
-  private readonly themeBtns: Map<ThemeId, HTMLButtonElement> = new Map();
-  private readonly gmapsToggleBtn: HTMLButtonElement;
+  private readonly dimBtns: Map<'3d' | '2d', HTMLButtonElement> = new Map();
+  private readonly mapLayerBtns: Map<MapLayerId, HTMLButtonElement> = new Map();
+  private activeMapLayer: MapLayerId = 'paper';
   private gmapsActive = false;
   private readonly playBtn: HTMLButtonElement;
   private readonly scrubber: HTMLInputElement;
@@ -146,6 +151,7 @@ export class AppShell {
   private readonly btnColorSpeed: HTMLButtonElement;
   private readonly btnColorType: HTMLButtonElement;
   private readonly presetBtns: Map<CameraPreset, HTMLButtonElement> = new Map();
+  private readonly followBtn: HTMLButtonElement;
 
   private readonly legendStrip: HTMLDivElement;
   private readonly legendSpeedBar: HTMLDivElement;
@@ -462,73 +468,104 @@ export class AppShell {
       colorGroup
     );
 
-    // Bottom-Right View & Camera Widget Stack
+    // Bottom-Right 3-Group View & Camera Widget Stack
     const geControls = el('div', 'ge-controls');
-    const stylePill = el('div', 'ge-pill float-surface');
-    stylePill.setAttribute('role', 'group');
-    stylePill.setAttribute('aria-label', 'Map style');
-    for (const [id, title, paths] of [
-      ['paper', 'Paper 3D (light)', ['M12 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M12 1v2M12 17v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4']],
-      ['slate', 'Slate 3D (dark)', ['M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z']],
-      ['blueprint', 'Blueprint 3D (offline)', ['M3 3h18v18H3z', 'M3 9h18M3 15h18M9 3v18M15 3v18']],
-    ] as [ThemeId, string, string[]][]) {
-      const b = el('button', 'ge-btn');
-      b.id = `btn-theme-${id}`;
+    const stylePillBtn = (btn: HTMLButtonElement) => {
+      btn.style.width = 'auto';
+      btn.style.padding = '0 8px';
+      btn.style.fontSize = '10px';
+      btn.style.fontWeight = '600';
+      btn.style.whiteSpace = 'nowrap';
+    };
+
+    // 1. Dimension pill (3D | 2D)
+    const dimPill = el('div', 'ge-pill float-surface');
+    dimPill.setAttribute('role', 'group');
+    dimPill.setAttribute('aria-label', 'View dimension');
+    for (const [dim, label, title] of [
+      ['3d', '3D', '3D perspective'],
+      ['2d', '2D', 'Top-down 2D plan'],
+    ] as ['3d' | '2d', string, string][]) {
+      const b = el('button', 'ge-btn', label);
+      b.id = `btn-dim-${dim}`;
       b.type = 'button';
       b.title = title;
       b.setAttribute('aria-label', title);
-      b.setAttribute('aria-pressed', id === 'paper' ? 'true' : 'false');
-      b.appendChild(makeSvg(15, paths, 1.8));
-      b.addEventListener('click', () => this.cb.onThemeChange(id));
-      this.themeBtns.set(id, b);
+      b.setAttribute('aria-pressed', dim === '3d' ? 'true' : 'false');
+      stylePillBtn(b);
+      b.addEventListener('click', () => this.cb.onSelectDimension(dim));
+      this.dimBtns.set(dim, b);
+      dimPill.appendChild(b);
+    }
+
+    // 2. Map Layer pill (Paper | Slate | Blueprint | GMaps | Sat)
+    const stylePill = el('div', 'ge-pill float-surface');
+    stylePill.setAttribute('role', 'group');
+    stylePill.setAttribute('aria-label', 'Map layer');
+    for (const [layer, id, label, title] of [
+      ['paper', 'btn-theme-paper', 'Paper', 'Paper 3D (light)'],
+      ['slate', 'btn-theme-slate', 'Slate', 'Slate 3D (dark)'],
+      ['blueprint', 'btn-theme-blueprint', 'Blueprint', 'Blueprint 3D (offline)'],
+      ['gmaps', 'btn-layer-gmaps', 'GMaps', 'Google Maps (2D)'],
+      ['satellite', 'btn-layer-satellite', 'Sat', 'Google Satellite (2D)'],
+    ] as [MapLayerId, string, string, string][]) {
+      const b = el('button', 'ge-btn', label);
+      b.id = id;
+      b.type = 'button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.setAttribute('aria-pressed', layer === 'paper' ? 'true' : 'false');
+      stylePillBtn(b);
+      b.addEventListener('click', () => this.cb.onSelectMapLayer(layer));
+      this.mapLayerBtns.set(layer, b);
       stylePill.appendChild(b);
     }
 
-    this.gmapsToggleBtn = el('button', 'ge-btn', 'GMaps');
-    this.gmapsToggleBtn.id = 'btn-gmaps-toggle';
-    this.gmapsToggleBtn.type = 'button';
-    this.gmapsToggleBtn.title = 'Toggle Google Maps underlay';
-    this.gmapsToggleBtn.setAttribute('aria-label', 'Toggle Google Maps underlay');
-    this.gmapsToggleBtn.setAttribute('aria-pressed', 'false');
-    this.gmapsToggleBtn.style.width = 'auto';
-    this.gmapsToggleBtn.style.padding = '0 8px';
-    this.gmapsToggleBtn.style.fontSize = '10px';
-    this.gmapsToggleBtn.style.fontWeight = '600';
-    this.gmapsToggleBtn.addEventListener('click', () => {
-      this.cb.onToggleGoogleMaps(!this.gmapsActive);
-    });
-    stylePill.appendChild(this.gmapsToggleBtn);
-
+    // 3. Camera pill (Street | Orbit | Follow | Reset)
     const camPill = el('div', 'ge-pill float-surface');
     camPill.setAttribute('role', 'group');
     camPill.setAttribute('aria-label', 'Camera view');
-    for (const [preset, title, label, paths] of [
-      ['hero', '3D perspective', '3D', null],
-      ['plan', 'Top-down 2D plan', '2D', null],
-      ['street', 'Street level', '', ['M4 20l5-16M20 20l-5-16M12 17v3M12 10v3M12 4v2']],
-      ['orbit', 'Auto orbit', '', ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5']],
-    ] as [CameraPreset, string, string, string[] | null][]) {
-      const b = el('button', 'ge-btn', label || undefined);
-      b.id = `btn-cam-${preset}`;
-      b.type = 'button';
-      b.title = title;
-      b.setAttribute('aria-label', title);
-      b.setAttribute('aria-pressed', preset === 'hero' ? 'true' : 'false');
-      if (paths) b.appendChild(makeSvg(15, paths, 1.8));
-      b.addEventListener('click', () => this.cb.onCameraPreset(preset));
-      this.presetBtns.set(preset, b);
-      camPill.appendChild(b);
-    }
-    const resetCamBtn = el('button', 'ge-btn');
+
+    const streetBtn = el('button', 'ge-btn', 'Street');
+    streetBtn.id = 'btn-cam-street';
+    streetBtn.type = 'button';
+    streetBtn.title = 'Street level';
+    streetBtn.setAttribute('aria-label', 'Street level');
+    streetBtn.setAttribute('aria-pressed', 'false');
+    stylePillBtn(streetBtn);
+    streetBtn.addEventListener('click', () => this.cb.onCameraPreset('street'));
+    this.presetBtns.set('street', streetBtn);
+
+    const orbitBtn = el('button', 'ge-btn', 'Orbit');
+    orbitBtn.id = 'btn-cam-orbit';
+    orbitBtn.type = 'button';
+    orbitBtn.title = 'Auto orbit';
+    orbitBtn.setAttribute('aria-label', 'Auto orbit');
+    orbitBtn.setAttribute('aria-pressed', 'false');
+    stylePillBtn(orbitBtn);
+    orbitBtn.addEventListener('click', () => this.cb.onCameraPreset('orbit'));
+    this.presetBtns.set('orbit', orbitBtn);
+
+    this.followBtn = el('button', 'ge-btn', 'Follow');
+    this.followBtn.id = 'btn-cam-follow';
+    this.followBtn.type = 'button';
+    this.followBtn.title = 'Follow random vehicle (F)';
+    this.followBtn.setAttribute('aria-label', 'Follow random vehicle (F)');
+    this.followBtn.setAttribute('aria-pressed', 'false');
+    stylePillBtn(this.followBtn);
+    this.followBtn.addEventListener('click', () => this.cb.onToggleFollow());
+
+    const resetCamBtn = el('button', 'ge-btn', 'Reset');
     resetCamBtn.id = 'btn-cam-reset';
     resetCamBtn.type = 'button';
     resetCamBtn.title = 'Reset view (R)';
     resetCamBtn.setAttribute('aria-label', 'Reset camera view');
-    resetCamBtn.appendChild(makeSvg(15, ['M12 2a10 10 0 1 0 10 10', 'M12 8v4l3 3', 'M16 4l4-1-1 4'], 1.8));
+    stylePillBtn(resetCamBtn);
     resetCamBtn.addEventListener('click', () => this.cb.onResetCamera());
-    camPill.appendChild(resetCamBtn);
 
-    geControls.append(stylePill, camPill);
+    camPill.append(streetBtn, orbitBtn, this.followBtn, resetCamBtn);
+
+    geControls.append(dimPill, stylePill, camPill);
 
     // Collapsible Right KPI Details Drawer (opened by clicking live KPI pill or pressing I)
     this.inspectorDrawer = el('aside', 'inspector-drawer float-surface');
@@ -786,8 +823,8 @@ export class AppShell {
     realNycCard.id = 'btn-load-real-nyc';
     realNycCard.type = 'button';
     realNycCard.append(
-      el('span', 'demo-card-title', 'Zurich, Switzerland (Real OSM · A/B)'),
-      el('span', 'demo-card-sub', '1,473 lanes · 497 crosswalks · 12 signals · 441 KB')
+      el('span', 'demo-card-title', 'Zurich, Switzerland (1h Peak · Real OSM A/B)'),
+      el('span', 'demo-card-sub', '3,600s · 7.7K agents · 4.7M records · 12 real TLS')
     );
     realNycCard.addEventListener('click', () => {
       this.cb.onLoadRealNycSample();
@@ -1428,18 +1465,45 @@ export class AppShell {
     }
   }
 
+  setDimensionActive(dim: '3d' | '2d'): void {
+    for (const [k, btn] of this.dimBtns) {
+      btn.setAttribute('aria-pressed', k === dim ? 'true' : 'false');
+    }
+  }
+
+  setMapLayerActive(layer: MapLayerId): void {
+    this.activeMapLayer = layer;
+    this.gmapsActive = layer === 'gmaps' || layer === 'satellite';
+    for (const [k, btn] of this.mapLayerBtns) {
+      btn.setAttribute('aria-pressed', k === layer ? 'true' : 'false');
+    }
+  }
+
+  setFollowActive(active: boolean): void {
+    this.followBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    if (active) {
+      for (const btn of this.presetBtns.values()) {
+        btn.setAttribute('aria-pressed', 'false');
+      }
+    }
+  }
+
   setTheme(theme: ThemeId): void {
     this.currentTheme = theme;
     document.documentElement.setAttribute('data-theme', theme);
-    for (const [id, btn] of this.themeBtns) {
-      btn.setAttribute('aria-pressed', id === theme ? 'true' : 'false');
+    if (!this.gmapsActive) {
+      this.setMapLayerActive(theme);
     }
     this.syncThemeLegend(theme);
   }
 
   setGoogleMapsActive(active: boolean): void {
     this.gmapsActive = active;
-    this.gmapsToggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    if (active) {
+      this.setMapLayerActive(this.activeMapLayer === 'satellite' ? 'satellite' : 'gmaps');
+    } else {
+      this.setMapLayerActive(this.currentTheme);
+    }
   }
 
   setColorMode(mode: ColorMode): void {
@@ -1453,6 +1517,7 @@ export class AppShell {
     for (const [k, btn] of this.presetBtns) {
       btn.setAttribute('aria-pressed', k === preset ? 'true' : 'false');
     }
+    this.followBtn.setAttribute('aria-pressed', 'false');
   }
 
   setPlaying(playing: boolean): void {

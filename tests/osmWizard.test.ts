@@ -87,11 +87,20 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(base.manifest.network?.lanes.length).toBeGreaterThan(100);
     expect(base.manifest.network?.crosswalks?.length).toBeGreaterThan(0);
     expect(base.manifest.network?.signals?.length).toBeGreaterThan(0);
+    expect(base.manifest.network?.stopLines?.length).toBeGreaterThan(0);
+    expect(Object.keys(base.manifest.network?.tlLogics ?? {}).length).toBeGreaterThan(0);
     expect(base.manifest.network?.parks?.length).toBeGreaterThan(0);
-    expect(Array.from(base.vType).some((t) => t === 4)).toBe(true);
-    expect(Array.from(base.vType).some((t) => t === 5)).toBe(true);
-    expect(base.frameCount).toBe(360);
-    expect(intv.frameCount).toBe(360);
+    let hasPed = false;
+    let hasRail = false;
+    for (let i = 0; i < base.vType.length; i++) {
+      if (base.vType[i] === 4) hasPed = true;
+      else if (base.vType[i] === 5) hasRail = true;
+      if (hasPed && hasRail) break;
+    }
+    expect(hasPed).toBe(true);
+    expect(hasRail).toBe(true);
+    expect(base.frameCount).toBe(1800);
+    expect(intv.frameCount).toBe(1800);
 
     // Smart pairing orders Baseline first even when dropped reversed
     const paired = pairSumoVizBundles([intv, base]);
@@ -106,7 +115,7 @@ describe('osmWizard core module & real Midtown NYC OSM samples', () => {
     expect(Number.isFinite(delta.p50SpeedDeltaPct)).toBe(true);
     expect(Number.isFinite(delta.btiDeltaPct)).toBe(true);
     expect(Number.isFinite(delta.smsDeltaPct)).toBe(true);
-  });
+  }, 20_000);
 
   it('rejects malformed or hostile recipe JSON and clamps extreme numeric fields', () => {
     expect(() => parseWizardRecipe('{not json')).toThrow();
