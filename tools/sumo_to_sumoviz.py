@@ -391,12 +391,26 @@ def _build_xy_to_lonlat(
         return None
 
 
+def is_motorized_lane(allow_attr: str, disallow_attr: str) -> bool:
+    """Return True if a SUMO lane permits motorized road traffic (passenger, bus, or truck)."""
+    motorized_classes = {"passenger", "bus", "truck", "private", "delivery", "taxi", "all"}
+    allow_toks = set(allow_attr.split())
+    disallow_toks = set(disallow_attr.split())
+    if allow_toks:
+        return bool(allow_toks & motorized_classes)
+    if "all" in disallow_toks:
+        return False
+    if "passenger" in disallow_toks and not ({"bus", "truck"} - disallow_toks):
+        return False
+    return True
+
+
 def parse_net_xml(net_path: Path) -> NetData:
     net_offset_x = 0.0
     net_offset_y = 0.0
     conv_bounds: Optional[tuple[float, float, float, float]] = None
     proj_parameter = "!"
-    raw_lanes: list[tuple[str, list[tuple[float, float]], Optional[float], Optional[float]]] = []
+    raw_lanes: list[tuple[str, list[tuple[float, float]], Optional[float], Optional[float], bool]] = []
     raw_crosswalks: list[tuple[list[tuple[float, float]], Optional[float]]] = []
     raw_signals: list[tuple[float, float]] = []
     raw_junctions: list[list[tuple[float, float]]] = []
@@ -512,7 +526,11 @@ def parse_net_xml(net_path: Path) -> NetData:
                                         speed_limit = round(s_val, 3)
                                 except ValueError:
                                     pass
-                            raw_lanes.append((lane_id, coords, width, speed_limit))
+                            motorized = is_motorized_lane(
+                                elem.attrib.get("allow", ""),
+                                elem.attrib.get("disallow", ""),
+                            )
+                            raw_lanes.append((lane_id, coords, width, speed_limit, motorized))
                     elem.clear()
                 elif tag == "edge":
                     in_internal_edge = False
@@ -563,8 +581,8 @@ def parse_net_xml(net_path: Path) -> NetData:
         center_x = (conv_bounds[0] + conv_bounds[2]) * 0.5
         center_y = (conv_bounds[1] + conv_bounds[3]) * 0.5
     elif raw_lanes:
-        xs = [pt[0] for _, pts, _, _ in raw_lanes for pt in pts]
-        ys = [pt[1] for _, pts, _, _ in raw_lanes for pt in pts]
+        xs = [pt[0] for _, pts, _, _, _ in raw_lanes for pt in pts]
+        ys = [pt[1] for _, pts, _, _, _ in raw_lanes for pt in pts]
         center_x = (min(xs) + max(xs)) * 0.5
         center_y = (min(ys) + max(ys)) * 0.5
     else:
@@ -598,7 +616,7 @@ def parse_net_xml(net_path: Path) -> NetData:
         return x - center_x, y - center_y
 
     lanes_out: list[dict[str, object]] = []
-    for lane_id, coords, width, speed_limit in raw_lanes:
+    for lane_id, coords, width, speed_limit, motorized in raw_lanes:
         proj_pts: list[tuple[float, float]] = []
         for x, y in coords:
             res = _proj_pt(x, y)
@@ -616,6 +634,8 @@ def parse_net_xml(net_path: Path) -> NetData:
             lane_obj["width"] = width
         if speed_limit is not None:
             lane_obj["speedLimit"] = speed_limit
+        if not motorized:
+            lane_obj["motorized"] = False
         lanes_out.append(lane_obj)
 
     crosswalks_out: list[dict[str, object]] = []
@@ -767,11 +787,11 @@ def extract_osm_parks(osm_path: Path, origin_lon: float, origin_lat: float, cap:
         ("landuse", "recreation_ground"),
         ("natural", "wood"),
     }
-    raw_fh = gzip.open(osm_path, "rb") if osm_path.suffix == ".gz" else osm_path.open("rb")
+    raw_fh, safe_stream = _open_xml_safe(osm_path)
     try:
         way_refs: list[str] = []
         is_park = False
-        for event, elem in ET.iterparse(raw_fh, events=("start", "end")):
+        for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
             tag = elem.tag.rsplit("}", 1)[-1]
             if event == "start":
                 if tag == "way":
@@ -819,7 +839,8 @@ def extract_osm_parks(osm_path: Path, origin_lon: float, origin_lat: float, cap:
                     way_refs = []
                     is_park = False
                     elem.clear()
-    except Exception:
+    except (ET.ParseError, OSError, ValueError) as exc:
+        print(f"[warn] OSM park extraction stopped early for {osm_path.name}: {exc}", file=sys.stderr)
         return parks
     finally:
         raw_fh.close()
@@ -839,6 +860,8 @@ def convert_fcd_to_sumoviz(
     halting_threshold: float,
     max_records: int,
     osm_path: Optional[Path] = None,
+    tomtom_snapshot: Optional[Path] = None,
+    calibration_split: str = "in_sample",
 ) -> tuple[bytes, dict[str, object]]:
     frame_times = _make_array("f", 4)
     frame_offsets = _make_array("I", 4)
@@ -857,6 +880,10 @@ def convert_fcd_to_sumoviz(
     truncated = False
     skipped_rows = 0
     max_speed_seen = 0.0
+    lane_speed_sum: dict[str, float] = {}
+    lane_speed_cnt: dict[str, int] = {}
+    lane_bucket_sum: dict[str, dict[int, float]] = {}
+    lane_bucket_cnt: dict[str, dict[int, int]] = {}
 
     # Coordinate mode & centering state
     fcd_has_direct_lonlat: Optional[bool] = None
@@ -913,7 +940,7 @@ def convert_fcd_to_sumoviz(
     raw_fh, safe_stream = _open_xml_safe(fcd_path)
     try:
         root: Optional[ET.Element] = None
-        frame_rows: list[tuple[str, float, float, bool, float, float, Optional[str]]] = []
+        frame_rows: list[tuple[str, float, float, bool, float, float, Optional[str], Optional[str]]] = []
         current_time: Optional[float] = None
 
         for event, elem in ET.iterparse(safe_stream, events=("start", "end")):
@@ -985,8 +1012,9 @@ def convert_fcd_to_sumoviz(
                         speed = 0.0
 
                     t_attr = elem.attrib.get("type") or ("pedestrian" if tag == "person" else None)
+                    lane_attr = elem.attrib.get("lane") if tag == "vehicle" else None
                     frame_rows.append(
-                        (veh_id_str, raw_a, raw_b, has_ll, angle, speed, t_attr)
+                        (veh_id_str, raw_a, raw_b, has_ll, angle, speed, t_attr, lane_attr)
                     )
                     elem.clear()
 
@@ -1000,7 +1028,9 @@ def convert_fcd_to_sumoviz(
                             break
 
                         frame_times.append(current_time)
-                        for veh_id_str, raw_a, raw_b, has_ll, angle, speed, type_attr in frame_rows:
+                        post_warmup = current_time >= max(0.0, warmup_sec)
+                        b_idx = int(current_time // 60)
+                        for veh_id_str, raw_a, raw_b, has_ll, angle, speed, type_attr, lane_attr in frame_rows:
                             projected = _project_point(has_ll, raw_a, raw_b)
                             if projected is None or not (
                                 math.isfinite(projected[0]) and math.isfinite(projected[1])
@@ -1015,13 +1045,23 @@ def convert_fcd_to_sumoviz(
                                 veh_id_map[veh_id_str] = num_id
 
                             dx, dy = projected
+                            vt_code = classify_vtype(type_attr, veh_id_str)
                             veh_ids.append(num_id)
                             dx_arr.append(dx)
                             dy_arr.append(dy)
                             heading_arr.append(encode_heading_u16(angle))
                             speed_arr.append(encode_speed_u16(speed))
-                            vtype_arr.append(classify_vtype(type_attr, veh_id_str))
+                            vtype_arr.append(vt_code)
                             total_records += 1
+
+                            # Only aggregate motorized classes (car/bus/truck) to align with TomTom probe speeds
+                            if post_warmup and vt_code in (0, 1, 2) and lane_attr and not lane_attr.startswith(":"):
+                                lane_speed_sum[lane_attr] = lane_speed_sum.get(lane_attr, 0.0) + speed
+                                lane_speed_cnt[lane_attr] = lane_speed_cnt.get(lane_attr, 0) + 1
+                                bs = lane_bucket_sum.setdefault(lane_attr, {})
+                                bc = lane_bucket_cnt.setdefault(lane_attr, {})
+                                bs[b_idx] = bs.get(b_idx, 0.0) + speed
+                                bc[b_idx] = bc.get(b_idx, 0) + 1
 
                             if speed > max_speed_seen:
                                 max_speed_seen = speed
@@ -1075,6 +1115,95 @@ def convert_fcd_to_sumoviz(
     }
     flags = 0
     if lanes_out:
+        enriched_lanes: list[dict[str, object]] = []
+        for lane_obj in lanes_out:
+            copy_obj = dict(lane_obj)
+            lid = str(copy_obj.get("id", ""))
+            cnt = lane_speed_cnt.get(lid, 0)
+            if copy_obj.get("motorized") is not False and cnt >= 3:
+                copy_obj["simSpeedMps"] = round(lane_speed_sum[lid] / cnt, 2)
+                copy_obj["simSampleCount"] = cnt
+            enriched_lanes.append(copy_obj)
+        lanes_out = enriched_lanes
+
+        if tomtom_snapshot is not None:
+            if not tomtom_snapshot.is_file():
+                raise FileNotFoundError(f"TomTom snapshot not found: {tomtom_snapshot}")
+            if coord_mode != "wgs84":
+                print(
+                    "[warn] Skipping TomTom snapshot matching (network coordMode is local_xy, not wgs84).",
+                    file=sys.stderr,
+                )
+            else:
+                _script_dir = str(Path(__file__).resolve().parent)
+                if _script_dir not in sys.path:
+                    sys.path.insert(0, _script_dir)
+                from tomtom_calibrator import (
+                    _is_finite_num,
+                    compute_calibration_summary,
+                    load_tomtom_snapshot,
+                    match_tomtom_to_lanes_detailed,
+                )
+
+                snap = load_tomtom_snapshot(tomtom_snapshot)
+                raw_segments = snap.get("segments", [])
+                if not isinstance(raw_segments, list):
+                    raise ValueError(f"TomTom snapshot segments must be a list: {tomtom_snapshot}")
+                lane_matches, rejection_counts = match_tomtom_to_lanes_detailed(
+                    lanes_out, raw_segments, origin_lon, origin_lat
+                )
+                for lane_obj in lanes_out:
+                    m = lane_matches.get(str(lane_obj.get("id", "")))
+                    if m is not None:
+                        lane_obj["obsSpeedMps"] = m["obsSpeedMps"]
+                        lane_obj["obsFreeFlowMps"] = m["obsFreeFlowMps"]
+                        lane_obj["obsConfidence"] = m["obsConfidence"]
+                        if m.get("obsClosure"):
+                            lane_obj["obsClosure"] = True
+
+                half_drift_kmh: Optional[float] = None
+                half_abs_drift_kmh: Optional[float] = None
+                if frame_count >= 2:
+                    t_start = max(frame_times[0], max(0.0, warmup_sec))
+                    t_end = frame_times[-1]
+                    if t_end - t_start >= 120.0:
+                        mid_b = round(((t_start + t_end) * 0.5) / 60.0)
+                        drifts: list[float] = []
+                        for lid in lane_matches:
+                            bs = lane_bucket_sum.get(lid)
+                            bc = lane_bucket_cnt.get(lid)
+                            if not bs or not bc:
+                                continue
+                            h1_s = sum(v for k, v in bs.items() if k < mid_b)
+                            h1_c = sum(v for k, v in bc.items() if k < mid_b)
+                            h2_s = sum(v for k, v in bs.items() if k >= mid_b)
+                            h2_c = sum(v for k, v in bc.items() if k >= mid_b)
+                            if h1_c >= 3 and h2_c >= 3:
+                                drifts.append(((h2_s / h2_c) - (h1_s / h1_c)) * 3.6)
+                        if drifts:
+                            half_drift_kmh = round(sum(drifts) / len(drifts), 2)
+                            half_abs_drift_kmh = round(sum(abs(d) for d in drifts) / len(drifts), 2)
+
+                allowed_splits = {"in_sample", "spatial_holdout", "temporal_holdout", "live_uncalibrated"}
+                raw_split = str(snap.get("split", calibration_split))
+                safe_split = raw_split if raw_split in allowed_splits else calibration_split
+                raw_req = snap.get("probesRequested", len(raw_segments))
+                raw_mat = snap.get("probesMatched", len(raw_segments))
+                probes_req = max(len(raw_segments), int(raw_req)) if _is_finite_num(raw_req) else len(raw_segments)  # type: ignore[arg-type]
+                probes_mat = min(len(raw_segments), max(0, int(raw_mat))) if _is_finite_num(raw_mat) else len(raw_segments)  # type: ignore[arg-type]
+                manifest["calibration"] = compute_calibration_summary(
+                    lanes_out,
+                    source=str(snap.get("source", "tomtom-flow")),
+                    captured_at=str(snap.get("capturedAt", "")),
+                    probes_requested=probes_req,
+                    probes_matched=probes_mat,
+                    split=safe_split,
+                    rejection_counts=rejection_counts,
+                    half_run_drift_kmh=half_drift_kmh,
+                    half_run_abs_drift_kmh=half_abs_drift_kmh,
+                    single_seed_warning=(seed_count <= 1),
+                )
+
         net_manifest: dict[str, object] = {"lanes": lanes_out}
         if net_data is not None and net_data.junctions:
             net_manifest["junctions"] = net_data.junctions
@@ -1175,6 +1304,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=f"Maximum vehicle-step records to emit at clean frame boundaries (default: {DEFAULT_MAX_RECORDS:,}).",
     )
     p.add_argument("--osm", type=Path, default=None, help="Optional OSM XML(.gz) file to extract green areas/parks.")
+    p.add_argument(
+        "--tomtom-snapshot",
+        type=Path,
+        default=None,
+        help="Optional TomTom Flow snapshot JSON for lane-level observation matching and calibration metrics.",
+    )
+    p.add_argument(
+        "--calibration-split",
+        default="in_sample",
+        choices=("in_sample", "spatial_holdout", "temporal_holdout"),
+        help="Evaluation split label stored in manifest.calibration (default: in_sample).",
+    )
     p.add_argument("--gzip", action="store_true", help="Gzip-compress output payload (auto-detected by SUMO Lens).")
     return p
 
@@ -1191,6 +1332,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     if args.net is not None and not args.net.is_file():
         print(f"[error] Network file not found: {args.net}", file=sys.stderr)
+        return 2
+    if args.tomtom_snapshot is not None and not args.tomtom_snapshot.is_file():
+        print(f"[error] TomTom snapshot not found: {args.tomtom_snapshot}", file=sys.stderr)
         return 2
 
     scenario_name = args.name or re.sub(
@@ -1211,8 +1355,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             halting_threshold=args.halting_threshold,
             max_records=args.max_records,
             osm_path=args.osm,
+            tomtom_snapshot=args.tomtom_snapshot,
+            calibration_split=args.calibration_split,
         )
-    except ValueError as exc:
+    except (ValueError, FileNotFoundError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
 

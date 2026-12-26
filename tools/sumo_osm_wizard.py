@@ -297,6 +297,7 @@ def _generate_multiclass_routes(
     end: int,
     seed: int,
     period_override: float | None = None,
+    weights_prefix: Path | None = None,
 ) -> tuple[Path, list[Path]]:
     random_trips = _find_sumo_tool("randomTrips.py")
     if not random_trips:
@@ -369,6 +370,8 @@ def _generate_multiclass_routes(
                 "--remove-loops",
                 "--validate",
             ]
+            if weights_prefix is not None and cls in ("car", "bus", "truck"):
+                cmd.extend(["--weights-prefix", str(weights_prefix)])
             if cls == "bike":
                 cmd.extend(["--max-distance", "4000"])
             else:
@@ -418,6 +421,7 @@ def _run_sumo_and_report(
     seed: int,
     sumocfg: Path | None = None,
     extra_args: list[str] | None = None,
+    additional_files: list[Path] | None = None,
 ) -> int:
     # Always run SUMO Krauss physics at <= 0.5s (tau=1.0s) to prevent numerical collisions,
     # while sampling FCD output at the requested step_length via --fcd-output.period.
@@ -437,7 +441,8 @@ def _run_sumo_and_report(
             "--no-step-log", "true",
         ]
     else:
-        assert net_path is not None
+        if net_path is None:
+            raise ValueError("net_path is required when sumocfg is omitted.")
         cmd = [
             sumo_bin,
             "-n", str(net_path),
@@ -452,8 +457,15 @@ def _run_sumo_and_report(
             "--no-step-log", "true",
             "--ignore-route-errors", "true",
         ]
-        if vtypes_path is not None:
-            cmd.extend(["-a", str(vtypes_path)])
+        all_add: list[Path] = []
+        if vtypes_path is not None and vtypes_path.is_file():
+            all_add.append(vtypes_path)
+        if additional_files:
+            for af in additional_files:
+                if af.is_file():
+                    all_add.append(af)
+        if all_add:
+            cmd.extend(["-a", ",".join(str(p) for p in all_add)])
     if extra_args:
         cmd.extend(extra_args)
     proc = _run(cmd, capture=True)
@@ -485,9 +497,17 @@ def _resolve_ab_paths(output: Path, ab_compare: bool, slug: str) -> tuple[Path, 
     return output / f"{slug}-baseline.sumoviz", output / f"{slug}-intervention.sumoviz"
 
 
-def _write_sumocfg(out_dir: Path, net_name: str, route_names: list[str], end: int, step_length: float) -> Path:
+def _write_sumocfg(
+    out_dir: Path,
+    net_name: str,
+    route_names: list[str],
+    end: int,
+    step_length: float,
+    additional_names: list[str] | None = None,
+) -> Path:
     from xml.sax.saxutils import quoteattr
 
+    add_csv = ",".join(additional_names) if additional_names else "vtypes.add.xml"
     cfg_path = out_dir / "osm.sumocfg"
     cfg_path.write_text(
         f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -495,7 +515,7 @@ def _write_sumocfg(out_dir: Path, net_name: str, route_names: list[str], end: in
   <input>
     <net-file value={quoteattr(net_name)}/>
     <route-files value={quoteattr(','.join(route_names))}/>
-    <additional-files value="vtypes.add.xml"/>
+    <additional-files value={quoteattr(add_csv)}/>
   </input>
   <time>
     <begin value="0"/>
@@ -526,6 +546,8 @@ def _convert_to_sumoviz(
     use_gzip: bool,
     free_flow_speed: float = 13.89,
     osm_path: Path | None = None,
+    tomtom_snapshot: Path | None = None,
+    calibration_split: str = "in_sample",
 ) -> None:
     cmd = [
         sys.executable,
@@ -542,9 +564,23 @@ def _convert_to_sumoviz(
         cmd.extend(["--net", str(net_path)])
     if osm_path and osm_path.is_file():
         cmd.extend(["--osm", str(osm_path)])
+    if tomtom_snapshot and tomtom_snapshot.is_file():
+        cmd.extend(["--tomtom-snapshot", str(tomtom_snapshot), "--calibration-split", calibration_split])
     if use_gzip:
         cmd.append("--gzip")
     _run(cmd)
+
+
+def _read_sumoviz_manifest(bundle_path: Path) -> dict[str, object]:
+    import struct
+
+    raw = bundle_path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    if len(raw) < 16 or raw[:4] != b"SVIZ":
+        return {}
+    _, _, _, mlen, _ = struct.unpack_from("<4sHHII", raw, 0)
+    return json.loads(raw[16 : 16 + mlen].decode("utf-8"))
 
 
 def main() -> int:
@@ -564,7 +600,7 @@ def main() -> int:
     parser.add_argument("--scenario-tag", default="Real SUMO Run", help="Scenario badge label.")
     parser.add_argument("--vehicles", default="car,bus,truck,bike", help="Comma-separated classes: car,bus,truck,bike,pedestrian,rail.")
     parser.add_argument("--demand", choices=["light", "medium", "heavy"], default="medium", help="Traffic demand density preset.")
-    parser.add_argument("--end", type=int, default=180, help="Simulation duration in seconds (default: 180).")
+    parser.add_argument("--end", type=int, default=180, help="Simulation duration in seconds (default: 180, clamped 30..7200).")
     parser.add_argument("--step-length", type=float, default=0.5, help="SUMO step length in seconds (default: 0.5).")
     parser.add_argument("--period", type=float, default=None, help="Optional override for car insertion period (seconds).")
     parser.add_argument("--seed", type=int, default=42, help="SUMO random seed (default: 42).")
@@ -574,6 +610,13 @@ def main() -> int:
     parser.add_argument("--warmup", type=float, default=15.0, help="Warm-up seconds excluded from KPIs.")
     parser.add_argument("--free-flow-speed", type=float, default=13.89, help="Free-flow reference speed in m/s (default: 13.89 = 50 km/h) for symmetric A/B KPIs.")
     parser.add_argument("--ab-compare", action="store_true", help="Export paired Baseline (fixed-time) and Intervention (actuated) bundles.")
+    parser.add_argument("--calibrate-tomtom", action="store_true", help="Fetch a single TomTom Flow snapshot once before A/B runs to calibrate SUMO demand, speeds, and closures.")
+    parser.add_argument("--require-tomtom", action="store_true", help="Exit non-zero if TomTom calibration fails or matches zero lanes (use in CI workflows).")
+    parser.add_argument("--tomtom-key", default=None, help="TomTom API key (prefer TOMTOM_API_FREE env var; never logged).")
+    parser.add_argument("--tomtom-snapshot", type=Path, default=None, help="Offline TomTom Flow snapshot JSON for reproducible calibration.")
+    parser.add_argument("--tomtom-max-probes", type=int, default=25, help="Max stratified TomTom probes when calibrating (default: 25).")
+    parser.add_argument("--holdout-fraction", type=float, default=0.25, help="Fraction of TomTom segments held out for spatial evaluation (default: 0.25, 0=in-sample).")
+    parser.add_argument("--eval-baseline", action="store_true", help="When calibrating, also run an uncalibrated baseline pass on identical held-out lanes for ablation.")
     parser.add_argument("--allow-large", action="store_true", help="Bypass 25 km² bbox safety cap.")
     parser.add_argument("--keep-sumo-files", type=Path, default=None, help="Optional folder to save generated .net.xml, routes, and osm.sumocfg.")
     parser.add_argument("--gzip", action="store_true", help="Gzip-compress output .sumoviz bundle(s).")
@@ -586,13 +629,18 @@ def main() -> int:
     if not CONVERTER.is_file():
         print(f"[error] Missing converter script: {CONVERTER}", file=sys.stderr)
         return 1
+    if args.tomtom_snapshot is not None and not args.tomtom_snapshot.is_file():
+        print(f"[error] TomTom snapshot not found: {args.tomtom_snapshot}", file=sys.stderr)
+        return 2
+    if args.tomtom_key:
+        print("[warn] Passing --tomtom-key on CLI exposes it in process lists; prefer TOMTOM_API_FREE env var.", file=sys.stderr)
 
     bbox: tuple[float, float, float, float] | None = None
     vehicles = _parse_vehicles(args.vehicles)
     demand = args.demand
-    end = args.end
-    step_length = args.step_length
-    seed = args.seed
+    end = max(30, min(7200, int(args.end)))
+    step_length = max(0.1, min(2.0, float(args.step_length)))
+    seed = max(0, int(args.seed))
     ab_compare = args.ab_compare
     name = args.name
 
@@ -638,11 +686,23 @@ def main() -> int:
         fcd_intv = work_dir / "fcd_intervention.xml"
 
         if args.sumocfg is not None:
+            if args.calibrate_tomtom:
+                print("[warn] --calibrate-tomtom is ignored with --sumocfg (use --tomtom-snapshot for post-hoc evaluation).", file=sys.stderr)
             net_base = args.net_for_cfg
             _run_sumo_and_report(
                 sumo_bin, net_base, [], None, fcd_base, end, step_length, seed, sumocfg=args.sumocfg
             )
-            _convert_to_sumoviz(fcd_base, net_base, base_out, display_name, args.scenario_tag, args.warmup, args.gzip, args.free_flow_speed)
+            _convert_to_sumoviz(
+                fcd_base,
+                net_base,
+                base_out,
+                display_name,
+                args.scenario_tag,
+                args.warmup,
+                args.gzip,
+                args.free_flow_speed,
+                tomtom_snapshot=args.tomtom_snapshot,
+            )
         else:
             osm_path: Path | None = None
             if bbox is not None:
@@ -661,28 +721,240 @@ def main() -> int:
                     print("[warn] --ab-compare requires --bbox, --recipe, or --preset grid; exporting single run.", file=sys.stderr)
                     intv_out = None
 
+            active_snap_path: Path | None = None
+            eval_snap_path: Path | None = None
+            eval_split = "in_sample"
+            weights_prefix: Path | None = None
+            extra_additional: list[Path] = []
+
+            if args.calibrate_tomtom or args.tomtom_snapshot is not None:
+                tools_dir = str(Path(__file__).resolve().parent)
+                if tools_dir not in sys.path:
+                    sys.path.insert(0, tools_dir)
+                from sumo_to_sumoviz import parse_net_xml
+                from tomtom_calibrator import (
+                    _redact_secret,
+                    extract_net_edges,
+                    fetch_tomtom_corridor_flow,
+                    load_tomtom_snapshot,
+                    match_tomtom_to_lanes_detailed,
+                    select_stratified_probes,
+                    split_tomtom_segments,
+                    write_sumo_edge_weights,
+                    write_tomtom_additional,
+                )
+
+                try:
+                    net_data = parse_net_xml(net_base)
+                    if net_data.coord_mode != "wgs84":
+                        print("[warn] Skipping TomTom calibration (network is not WGS84).", file=sys.stderr)
+                        if args.require_tomtom:
+                            print("[error] --require-tomtom requires a WGS84 network.", file=sys.stderr)
+                            return 2
+                    else:
+                        snap_obj: dict[str, object] | None = None
+                        cal_ok = False
+                        if args.tomtom_snapshot is not None:
+                            if args.calibrate_tomtom:
+                                print("[warn] Both --calibrate-tomtom and --tomtom-snapshot supplied; --tomtom-snapshot takes precedence.", file=sys.stderr)
+                            snap_obj = load_tomtom_snapshot(args.tomtom_snapshot)
+                            active_snap_path = args.tomtom_snapshot.resolve()
+                        else:
+                            tt_key = (args.tomtom_key or os.environ.get("TOMTOM_API_FREE") or "").strip()
+                            if not tt_key:
+                                print("[warn] --calibrate-tomtom requested without --tomtom-key or TOMTOM_API_FREE; continuing uncalibrated.", file=sys.stderr)
+                            else:
+                                probes = select_stratified_probes(
+                                    net_data.lanes,
+                                    net_data.origin_lon,
+                                    net_data.origin_lat,
+                                    max_probes=max(1, min(60, args.tomtom_max_probes)),
+                                )
+                                print(f"[sumo-lens] Fetching TomTom flow snapshot ({len(probes)} stratified probes)…")
+                                snap_obj = fetch_tomtom_corridor_flow(probes, tt_key)
+                                active_snap_path = work_dir / "tomtom_snapshot.json"
+                                active_snap_path.write_text(json.dumps(snap_obj, indent=2), encoding="utf-8")
+                                print(f"[sumo-lens] TomTom snapshot captured: {snap_obj.get('probesMatched', 0)}/{snap_obj.get('probesRequested', 0)} segments.")
+
+                        if snap_obj is not None:
+                            raw_segs = snap_obj.get("segments", [])
+                            if isinstance(raw_segs, list) and raw_segs:
+                                train_segs, eval_segs, eval_split = split_tomtom_segments(
+                                    raw_segs, holdout_fraction=args.holdout_fraction
+                                )
+                                train_matches, train_rej = match_tomtom_to_lanes_detailed(
+                                    net_data.lanes,
+                                    train_segs,
+                                    net_data.origin_lon,
+                                    net_data.origin_lat,
+                                )
+                                if train_matches:
+                                    edges_once = extract_net_edges(net_base)
+                                    weights_prefix = work_dir / "tomtom_weights"
+                                    write_sumo_edge_weights(net_base, train_matches, weights_prefix, edges=edges_once)
+                                    add_path = work_dir / "tomtom_overrides.add.xml"
+                                    write_tomtom_additional(net_base, train_matches, add_path, duration_sec=end, edges=edges_once)
+                                    extra_additional.append(add_path)
+                                    eval_snap_obj = {
+                                        "schemaVersion": 1,
+                                        "source": snap_obj.get("source", "tomtom-flow"),
+                                        "capturedAt": snap_obj.get("capturedAt", ""),
+                                        "split": eval_split,
+                                        "probesRequested": len(eval_segs),
+                                        "probesMatched": len(eval_segs),
+                                        "totalProbesRequested": snap_obj.get("probesRequested", len(raw_segs)),
+                                        "segments": eval_segs,
+                                    }
+                                    eval_snap_path = work_dir / "tomtom_eval_snapshot.json"
+                                    eval_snap_path.write_text(json.dumps(eval_snap_obj, indent=2), encoding="utf-8")
+                                    cal_ok = True
+                                    print(
+                                        f"[sumo-lens] TomTom calibrated {len(train_matches)}/{len(net_data.lanes)} lanes "
+                                        f"(train={len(train_segs)}, eval={len(eval_segs)}, split={eval_split}, rejections={train_rej})."
+                                    )
+                                else:
+                                    print(f"[warn] TomTom train split matched 0 motorized lanes (rejections={train_rej}); continuing uncalibrated.", file=sys.stderr)
+                            else:
+                                print("[warn] TomTom snapshot contained 0 flow segments; continuing uncalibrated.", file=sys.stderr)
+                        if args.require_tomtom and not cal_ok:
+                            print("[error] --require-tomtom set and TomTom calibration did not succeed.", file=sys.stderr)
+                            return 2
+                except (OSError, urllib.error.URLError, ValueError, KeyError, json.JSONDecodeError) as exc:
+                    print(f"[warn] TomTom calibration unavailable ({_redact_secret(str(exc))}); continuing uncalibrated.", file=sys.stderr)
+                    weights_prefix = None
+                    extra_additional = []
+                    active_snap_path = None
+                    eval_snap_path = None
+                    if args.require_tomtom:
+                        print("[error] --require-tomtom set and TomTom calibration did not succeed.", file=sys.stderr)
+                        return 2
+
+            uncal_manifest: dict[str, object] | None = None
+            if args.eval_baseline and eval_snap_path is not None:
+                uncal_dir = work_dir / "uncal"
+                uncal_dir.mkdir(parents=True, exist_ok=True)
+                uncal_vtypes, uncal_routes = _generate_multiclass_routes(
+                    uncal_dir, net_base, vehicles, demand, end, seed, period_override=args.period
+                )
+                fcd_uncal = work_dir / "fcd_uncal.xml"
+                out_uncal = work_dir / "uncal.sumoviz"
+                _run_sumo_and_report(sumo_bin, net_base, uncal_routes, uncal_vtypes, fcd_uncal, end, step_length, seed)
+                _convert_to_sumoviz(
+                    fcd_uncal, net_base, out_uncal, display_name, "Uncalibrated", args.warmup, True, args.free_flow_speed,
+                    tomtom_snapshot=eval_snap_path, calibration_split=eval_split,
+                )
+                uncal_manifest = _read_sumoviz_manifest(out_uncal)
+
             vtypes_path, route_files = _generate_multiclass_routes(
-                work_dir, net_base, vehicles, demand, end, seed, period_override=args.period
+                work_dir,
+                net_base,
+                vehicles,
+                demand,
+                end,
+                seed,
+                period_override=args.period,
+                weights_prefix=weights_prefix,
             )
 
-            col_base = _run_sumo_and_report(sumo_bin, net_base, route_files, None, fcd_base, end, step_length, seed)
+            col_base = _run_sumo_and_report(
+                sumo_bin,
+                net_base,
+                route_files,
+                vtypes_path,
+                fcd_base,
+                end,
+                step_length,
+                seed,
+                additional_files=extra_additional or None,
+            )
             base_tag = f"Baseline · Fixed-Time ({col_base} col)" if ab_compare else args.scenario_tag
-            _convert_to_sumoviz(fcd_base, net_base, base_out, display_name, base_tag, args.warmup, args.gzip, args.free_flow_speed, osm_path=osm_path)
+            _convert_to_sumoviz(
+                fcd_base,
+                net_base,
+                base_out,
+                display_name,
+                base_tag,
+                args.warmup,
+                args.gzip,
+                args.free_flow_speed,
+                osm_path=osm_path,
+                tomtom_snapshot=eval_snap_path,
+                calibration_split=eval_split,
+            )
+
+            def _scored_motorized_lanes(m: dict[str, object]) -> dict[str, dict[str, object]]:
+                out_map: dict[str, dict[str, object]] = {}
+                net_obj = m.get("network")
+                lanes_list = net_obj.get("lanes", []) if isinstance(net_obj, dict) else []
+                if not isinstance(lanes_list, list):
+                    return out_map
+                for l in lanes_list:
+                    if not isinstance(l, dict):
+                        continue
+                    if l.get("motorized") is False or l.get("obsClosure") is True:
+                        continue
+                    if "simSpeedMps" not in l or "obsSpeedMps" not in l:
+                        continue
+                    conf_raw = l.get("obsConfidence")
+                    if not isinstance(conf_raw, (int, float)) or isinstance(conf_raw, bool) or float(conf_raw) < 0.5:
+                        continue
+                    out_map[str(l["id"])] = l
+                return out_map
+
+            if uncal_manifest is not None and eval_snap_path is not None:
+                base_manifest = _read_sumoviz_manifest(base_out)
+                u_lanes = _scored_motorized_lanes(uncal_manifest)
+                c_lanes = _scored_motorized_lanes(base_manifest)
+                ab_shared = sorted(set(u_lanes) & set(c_lanes))
+                if ab_shared:
+                    u_rmse = math.sqrt(sum(((float(u_lanes[k]["simSpeedMps"]) - float(u_lanes[k]["obsSpeedMps"])) * 3.6) ** 2 for k in ab_shared) / len(ab_shared))
+                    c_rmse = math.sqrt(sum(((float(c_lanes[k]["simSpeedMps"]) - float(c_lanes[k]["obsSpeedMps"])) * 3.6) ** 2 for k in ab_shared) / len(ab_shared))
+                    print(
+                        f"[sumo-lens] Level-1 Uncalibrated vs Calibrated Ablation ({eval_split}, shared n={len(ab_shared)}): "
+                        f"Uncal RMSE={u_rmse:.2f} km/h -> Cal RMSE={c_rmse:.2f} km/h (delta={c_rmse - u_rmse:+.2f} km/h)"
+                    )
+                else:
+                    print(f"[sumo-lens] Level-1 Uncalibrated vs Calibrated Ablation ({eval_split}, shared n=0): no overlapping scored lanes.", file=sys.stderr)
 
             if net_intv is not None and intv_out is not None:
                 col_intv = _run_sumo_and_report(
                     sumo_bin,
                     net_intv,
                     route_files,
-                    None,
+                    vtypes_path,
                     fcd_intv,
                     end,
                     step_length,
                     seed,
                     extra_args=["--tls.actuated.jam-threshold", "15"],
+                    additional_files=extra_additional or None,
                 )
                 intv_tag = f"Intervention · Actuated ({col_intv} col)"
-                _convert_to_sumoviz(fcd_intv, net_intv, intv_out, display_name, intv_tag, args.warmup, args.gzip, args.free_flow_speed, osm_path=osm_path)
+                _convert_to_sumoviz(
+                    fcd_intv,
+                    net_intv,
+                    intv_out,
+                    display_name,
+                    intv_tag,
+                    args.warmup,
+                    args.gzip,
+                    args.free_flow_speed,
+                    osm_path=osm_path,
+                    tomtom_snapshot=eval_snap_path,
+                    calibration_split=eval_split,
+                )
+
+                # Print symmetric shared-lane comparison across both A/B arms when calibrated
+                if eval_snap_path is not None:
+                    bm = _read_sumoviz_manifest(base_out)
+                    im = _read_sumoviz_manifest(intv_out)
+                    b_lanes = _scored_motorized_lanes(bm)
+                    i_lanes = _scored_motorized_lanes(im)
+                    shared = sorted(set(b_lanes) & set(i_lanes))
+                    if shared:
+                        b_rmse = math.sqrt(sum(((float(b_lanes[k]["simSpeedMps"]) - float(b_lanes[k]["obsSpeedMps"])) * 3.6) ** 2 for k in shared) / len(shared))
+                        i_rmse = math.sqrt(sum(((float(i_lanes[k]["simSpeedMps"]) - float(i_lanes[k]["obsSpeedMps"])) * 3.6) ** 2 for k in shared) / len(shared))
+                        print(f"[sumo-lens] Shared-lane calibration ({eval_split}, n={len(shared)}, 1 seed): Base RMSE={b_rmse:.2f} km/h vs Intv RMSE={i_rmse:.2f} km/h")
 
             if args.keep_sumo_files is not None:
                 args.keep_sumo_files.mkdir(parents=True, exist_ok=True)
@@ -690,12 +962,19 @@ def main() -> int:
                 if net_intv is not None:
                     shutil.copy2(net_intv, args.keep_sumo_files / "osm_intervention.net.xml")
                 shutil.copy2(vtypes_path, args.keep_sumo_files / "vtypes.add.xml")
+                add_names = ["vtypes.add.xml"]
+                if active_snap_path is not None and active_snap_path.is_file():
+                    shutil.copy2(active_snap_path, args.keep_sumo_files / "tomtom_snapshot.json")
+                for af in extra_additional:
+                    if af.is_file():
+                        shutil.copy2(af, args.keep_sumo_files / af.name)
+                        add_names.append(af.name)
                 saved_routes = []
                 for rf in route_files:
                     dst = args.keep_sumo_files / rf.name
                     shutil.copy2(rf, dst)
                     saved_routes.append(rf.name)
-                _write_sumocfg(args.keep_sumo_files, "osm_baseline.net.xml", saved_routes, end, step_length)
+                _write_sumocfg(args.keep_sumo_files, "osm_baseline.net.xml", saved_routes, end, step_length, additional_names=add_names)
                 print(f"[sumo-lens] Saved editable SUMO files in {args.keep_sumo_files}")
 
     if intv_out is not None:

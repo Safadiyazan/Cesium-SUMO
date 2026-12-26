@@ -1,6 +1,7 @@
 export type CoordMode = 'wgs84' | 'local_xy';
 export type ThemeId = 'paper' | 'slate' | 'blueprint';
 export type ColorMode = 'speed' | 'type';
+export type RoadColorMode = 'neutral' | 'sim-speed' | 'tomtom-speed' | 'calibration-error';
 export type VehicleTypeCode = 0 | 1 | 2 | 3 | 4 | 5; // 0: car, 1: bus, 2: truck, 3: bike, 4: pedestrian, 5: rail
 export type CameraPreset = 'hero' | 'street' | 'plan' | 'orbit';
 export type BasemapProvider = 'osm-free' | 'google-byo' | 'mapbox-byo' | 'custom-byo';
@@ -52,6 +53,59 @@ export interface NetworkLane {
   pts: number[];
   width?: number;
   speedLimit?: number;
+  motorized?: boolean;
+  simSpeedMps?: number;
+  simSampleCount?: number;
+  obsSpeedMps?: number;
+  obsFreeFlowMps?: number;
+  obsConfidence?: number;
+  obsClosure?: boolean;
+}
+
+export interface CalibrationRegimeStats {
+  count: number;
+  maeKmh: number;
+  rmseKmh: number;
+  meanBiasKmh: number;
+}
+
+export interface CalibrationSummary {
+  source: string;
+  capturedAt: string;
+  split?: 'in_sample' | 'spatial_holdout' | 'temporal_holdout' | 'live_uncalibrated';
+  matchedLanes: number;
+  motorizedLanes?: number;
+  totalLanes: number;
+  coveragePct: number;
+  probesRequested: number;
+  probesMatched: number;
+  rmseKmh: number;
+  maeKmh: number;
+  p50ErrKmh: number;
+  p90ErrKmh: number;
+  mapePct: number;
+  mapeLanes?: number;
+  wapePct?: number;
+  biasP10Kmh?: number;
+  biasP50Kmh?: number;
+  biasP90Kmh?: number;
+  maeSeKmh?: number;
+  rmseCi95LowKmh?: number;
+  rmseCi95HighKmh?: number;
+  confErrorCorr?: number | null;
+  meanObsKmh: number;
+  meanSimKmh: number;
+  meanConfidence: number;
+  byRegime?: {
+    free_flow: CalibrationRegimeStats;
+    transition: CalibrationRegimeStats;
+    congested: CalibrationRegimeStats;
+    unknown?: CalibrationRegimeStats;
+  };
+  halfRunDriftKmh?: number | null;
+  halfRunAbsDriftKmh?: number | null;
+  rejectionCounts?: Record<string, number>;
+  singleSeedWarning?: boolean;
 }
 
 export interface ScenarioKpis {
@@ -100,6 +154,7 @@ export interface SumoVizManifest {
   haltingThresholdMps: number;
   vTypes: string[];
   kpis?: ScenarioKpis;
+  calibration?: CalibrationSummary;
   network?: {
     lanes: NetworkLane[];
     junctions?: NetworkJunction[];

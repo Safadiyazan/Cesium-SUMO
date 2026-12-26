@@ -307,6 +307,12 @@ export function decodeSumoVizSync(raw: ArrayBuffer | Uint8Array): SumoVizBundle 
     }
     for (let li = 0; li < manifest.network.lanes.length; li++) {
       const lane = manifest.network.lanes[li];
+      const badSpeed = (v: unknown) =>
+        v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0);
+      const badConf = (v: unknown) =>
+        v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1);
+      const badInt = (v: unknown) =>
+        v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < 0);
       if (
         !lane ||
         typeof lane.id !== 'string' ||
@@ -314,13 +320,120 @@ export function decodeSumoVizSync(raw: ArrayBuffer | Uint8Array): SumoVizBundle 
         lane.pts.length < 4 ||
         lane.pts.length % 2 !== 0 ||
         lane.pts.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
-        (lane.width !== undefined && (!Number.isFinite(lane.width) || lane.width <= 0))
+        (lane.width !== undefined && (!Number.isFinite(lane.width) || lane.width <= 0)) ||
+        (lane.speedLimit !== undefined &&
+          (typeof lane.speedLimit !== 'number' || !Number.isFinite(lane.speedLimit) || lane.speedLimit <= 0)) ||
+        (lane.motorized !== undefined && typeof lane.motorized !== 'boolean') ||
+        badSpeed(lane.simSpeedMps) ||
+        badInt(lane.simSampleCount) ||
+        badSpeed(lane.obsSpeedMps) ||
+        badSpeed(lane.obsFreeFlowMps) ||
+        badConf(lane.obsConfidence) ||
+        (lane.obsClosure !== undefined && typeof lane.obsClosure !== 'boolean')
       ) {
         throw new SumoLensError({
           code: 'INVALID_DATA',
-          message: `Invalid lane geometry at index ${li} inside manifest.network.lanes.`,
+          message: `Invalid lane geometry or calibration fields at index ${li} inside manifest.network.lanes.`,
         });
       }
+    }
+  }
+
+  if (manifest.calibration !== undefined) {
+    const cal = manifest.calibration as unknown as Record<string, unknown>;
+    const reqNonNeg = [
+      'matchedLanes',
+      'totalLanes',
+      'coveragePct',
+      'probesRequested',
+      'probesMatched',
+      'rmseKmh',
+      'maeKmh',
+      'p50ErrKmh',
+      'p90ErrKmh',
+      'mapePct',
+      'meanObsKmh',
+      'meanSimKmh',
+    ];
+    const reqNonNegInt = ['matchedLanes', 'totalLanes', 'probesRequested', 'probesMatched'];
+    const allowedSplits = new Set(['in_sample', 'spatial_holdout', 'temporal_holdout', 'live_uncalibrated']);
+    const allowedRegimes = new Set(['free_flow', 'transition', 'congested', 'unknown']);
+    const isNonNegNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+    const isNonNegInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+    const isOptFinite = (v: unknown) => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v));
+
+    let badRegime = false;
+    if (cal.byRegime !== undefined) {
+      if (!cal.byRegime || typeof cal.byRegime !== 'object' || Array.isArray(cal.byRegime)) {
+        badRegime = true;
+      } else {
+        for (const [rk, rv] of Object.entries(cal.byRegime as Record<string, unknown>)) {
+          if (!allowedRegimes.has(rk) || !rv || typeof rv !== 'object' || Array.isArray(rv)) {
+            badRegime = true;
+            break;
+          }
+          const st = rv as Record<string, unknown>;
+          if (
+            !isNonNegInt(st.count) ||
+            !isNonNegNum(st.maeKmh) ||
+            !isNonNegNum(st.rmseKmh) ||
+            typeof st.meanBiasKmh !== 'number' ||
+            !Number.isFinite(st.meanBiasKmh)
+          ) {
+            badRegime = true;
+            break;
+          }
+        }
+      }
+    }
+
+    let badRejections = false;
+    if (cal.rejectionCounts !== undefined) {
+      if (!cal.rejectionCounts || typeof cal.rejectionCounts !== 'object' || Array.isArray(cal.rejectionCounts)) {
+        badRejections = true;
+      } else {
+        for (const rv of Object.values(cal.rejectionCounts as Record<string, unknown>)) {
+          if (!isNonNegInt(rv)) {
+            badRejections = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (
+      !cal ||
+      typeof cal !== 'object' ||
+      Array.isArray(cal) ||
+      typeof cal.source !== 'string' ||
+      typeof cal.capturedAt !== 'string' ||
+      reqNonNeg.some((k) => !isNonNegNum(cal[k])) ||
+      reqNonNegInt.some((k) => !isNonNegInt(cal[k])) ||
+      (cal.motorizedLanes !== undefined && !isNonNegInt(cal.motorizedLanes)) ||
+      (cal.split !== undefined && (typeof cal.split !== 'string' || !allowedSplits.has(cal.split))) ||
+      (cal.singleSeedWarning !== undefined && typeof cal.singleSeedWarning !== 'boolean') ||
+      typeof cal.meanConfidence !== 'number' ||
+      !Number.isFinite(cal.meanConfidence) ||
+      cal.meanConfidence < 0 ||
+      cal.meanConfidence > 1 ||
+      (cal.mapeLanes !== undefined && !isNonNegInt(cal.mapeLanes)) ||
+      (cal.wapePct !== undefined && !isNonNegNum(cal.wapePct)) ||
+      !isOptFinite(cal.biasP10Kmh) ||
+      !isOptFinite(cal.biasP50Kmh) ||
+      !isOptFinite(cal.biasP90Kmh) ||
+      !isOptFinite(cal.maeSeKmh) ||
+      !isOptFinite(cal.rmseCi95LowKmh) ||
+      !isOptFinite(cal.rmseCi95HighKmh) ||
+      !isOptFinite(cal.confErrorCorr) ||
+      !isOptFinite(cal.halfRunDriftKmh) ||
+      !isOptFinite(cal.halfRunAbsDriftKmh) ||
+      badRegime ||
+      badRejections
+    ) {
+      throw new SumoLensError({
+        code: 'INVALID_DATA',
+        message: 'Invalid manifest.calibration summary fields inside .sumoviz.',
+      });
     }
   }
 
